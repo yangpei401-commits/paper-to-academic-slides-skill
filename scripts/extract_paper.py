@@ -297,10 +297,10 @@ def extract_pdf(pdf_path, work_dir, fitz_mod=None):
                     doc_ocr.authenticate("")
                 for pno in range(len(doc_ocr)):
                     page = doc_ocr[pno]
-                    pix = page.get_pixmap(dpi=200)
+                    pix = page.get_pixmap(dpi=300)
                     img_path = ocr_dir / f"{stem}_ocr_p{pno+1}.png"
                     pix.save(str(img_path))
-                    proc = subprocess.run([tesseract, str(img_path), "stdout", "-l", lang, "--psm", "3"], capture_output=True, text=True, timeout=120)
+                    proc = subprocess.run([tesseract, str(img_path), "stdout", "-l", lang, "--oem", "1", "--psm", "3"], capture_output=True, text=True, timeout=120)
                     ocr_text = (proc.stdout or "").strip()
                     if len(ocr_text) >= 20:
                         ocr_text_ok = True
@@ -336,6 +336,7 @@ def extract_pdf(pdf_path, work_dir, fitz_mod=None):
                     result["ocr_used"] = True
                     result["ocr_engine"] = "tesseract"
                     result["ocr_langs"] = lang
+                    result["ocr_dpi"] = 300
                     total_chars = sum(len(p.get("text", "")) for p in result["pages_text"])
                     result["text_chars"] = total_chars
                     result["needs_ocr"] = total_chars < 120
