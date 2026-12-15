@@ -20,8 +20,10 @@ Pass `--case /path/to/case.json` to `inspect_case.py`; otherwise the script look
 ## Extraction
 
 **`low_extractable_text` / `needs_ocr: true`**
-The PDF has no usable text layer. `extract_paper.py` tries `tesseract` if installed.
-If OCR runs, `ocr_used: true` and a warning asks you to verify numbers/units. If not,
+The PDF has no usable text layer. `extract_paper.py` tries `tesseract` (or `ocr-tool`)
+if installed, subject to page/time bounds (`PAPERDECK_MAX_OCR_PAGES`,
+`PAPERDECK_MAX_OCR_SECONDS`). If OCR runs, `ocr_used: true` and a warning asks you to
+verify numbers/units; `status_reasons` includes `ocr_text_requires_verification`. If not,
 do not fabricate slides: the planner creates an explicit extraction-limitation slide
 plus original page images; `result.status` stays `partial` and the limitation is
 recorded. If a clean text version of the paper exists (DOCX/TXT), pass it as a
