@@ -48,6 +48,7 @@ examples/                        明确标注为合成的 case/task/plan 示例
 
 - 当前开发机没有可用的 LibreOffice/soffice，PowerPoint COM 自动化在本环境会拒绝调用/挂起，因此本地测试的 PDF/PNG 预览来自**明确标注的示意 fallback**，不是真实 Office 渲染；本地 `result.json.status` 为 `partial` 正反映了这一限制。评测容器若有 `office-renderer`/LibreOffice，脚本会走真实渲染并把 `is_real_office_render` 置为 true。
 - 抽取/规划是启发式脚手架，复杂双栏、公式、跨页表格、OCR 数字可能不完美；SKILL.md 要求 Agent 阅读 `paper_digest.md` 后改写/压缩 `plan.json`，不盲信草稿，并在 `uncertainty`/`limitations` 中保留 OCR/表格图像回退等说明。
+- 未在本地运行平台官方的 “基础 Agent vs Skill Agent” 正式对照；三个固定案例的正式对照与得分由平台统一生成。本地仅完成了上述合成案例回归与损坏 PDF 失败测试，不宣称未测得的增益或分数。
 - GitHub 公开作品仓库：<https://github.com/yangpei401-commits/paper-to-academic-slides-skill>（提交包根目录 `GITHUB_URL.txt` 第一行指向该仓库、第二行指向 `SKILL.md`；仓库仅包含文本 Skill 资源，不含测试二进制输出或任何凭证）。
 
 ## 3. 好效果（How to use / expected effect）
