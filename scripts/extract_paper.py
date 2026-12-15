@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -117,6 +119,72 @@ def heuristic_table_rows(text_blocks, cap_bbox, page_height):
             if short_cells / max(1, total_cells) >= 0.75:
                 return rows[:12]
     return None
+
+
+def find_external_tool(*names):
+    for name in names:
+        p = shutil.which(name)
+        if p:
+            return p
+    return None
+
+
+def run_cli(cmd, timeout=120):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except Exception as exc:
+        return subprocess.CompletedProcess(cmd, 1, "", str(exc))
+
+
+def extract_pdf_text_tool(tool, pdf_path, work_dir, stem):
+    """Best-effort adapter for an environment-provided pdf-text-tool CLI."""
+    tmp_out = work_dir / f"{stem}.pdf_text_tool.txt"
+    variants = [
+        [tool, str(pdf_path), "--output", str(tmp_out)],
+        [tool, "--input", str(pdf_path), "--output", str(tmp_out)],
+        [tool, str(pdf_path), "-o", str(tmp_out)],
+        [tool, "--input", str(pdf_path)],
+        [tool, str(pdf_path)],
+    ]
+    for cmd in variants:
+        proc = run_cli(cmd, timeout=120)
+        text = ""
+        if tmp_out.exists():
+            try:
+                text = read_text(tmp_out)
+            except Exception:
+                text = ""
+        if not text.strip():
+            text = (proc.stdout or "").strip()
+        if len(text.strip()) >= 40:
+            return text, f"pdf-text-tool:{Path(tool).name}"
+    return "", None
+
+
+def extract_ocr_tool(tool, img_path, work_dir, stem, pno):
+    """Best-effort adapter for an environment-provided ocr-tool CLI."""
+    tmp_out = work_dir / "ocr" / f"{stem}_ocr_tool_p{pno+1}.txt"
+    variants = [
+        [tool, str(img_path), "--output", str(tmp_out)],
+        [tool, "--input", str(img_path), "--output", str(tmp_out)],
+        [tool, str(img_path), "-o", str(tmp_out)],
+        [tool, "--image", str(img_path)],
+        [tool, "--input", str(img_path)],
+        [tool, str(img_path)],
+    ]
+    for cmd in variants:
+        proc = run_cli(cmd, timeout=120)
+        text = ""
+        if tmp_out.exists():
+            try:
+                text = read_text(tmp_out)
+            except Exception:
+                text = ""
+        if not text.strip():
+            text = (proc.stdout or "").strip()
+        if len(text.strip()) >= 20:
+            return text.strip(), None
+    return "", "ocr-tool produced no usable text"
 
 
 def extract_pdf(pdf_path, work_dir, fitz_mod=None):
@@ -237,21 +305,32 @@ def extract_pdf(pdf_path, work_dir, fitz_mod=None):
         body_size = weighted_median(span_sizes) if span_sizes else 10.0
         result["metadata"]["body_font_size_pt"] = round(body_size, 2)
     else:
-        # Fallback: pdftotext -layout.
-        if not shutil.which("pdftotext"):
+        # Fallback: pdftotext -layout, then pdf-text-tool if available.
+        text_tool = find_external_tool("pdf-text-tool", "pdf_text_tool")
+        raw = None
+        if shutil.which("pdftotext"):
+            result["engine"] = "pdftotext"
+            tmp_txt = work_dir / f"{stem}.pdftotext.txt"
+            proc = run_cli(["pdftotext", "-layout", str(pdf_path), str(tmp_txt)], timeout=120)
+            if proc.returncode != 0:
+                result["status"] = "failed"
+                result["error"] = f"pdftotext_failed: {(proc.stderr or '')[:300]}"
+                warnings.append(result["error"])
+                return result
+            raw = read_text(tmp_txt)
+        elif text_tool:
+            raw, engine = extract_pdf_text_tool(text_tool, pdf_path, work_dir, stem)
+            if not raw:
+                result["status"] = "failed"
+                result["error"] = "pdf_text_tool_failed: no usable text produced"
+                warnings.append(result["error"])
+                return result
+            result["engine"] = engine or "pdf-text-tool"
+        else:
             result["status"] = "failed"
-            result["error"] = "no_pdf_text_engine: PyMuPDF and pdftotext are both unavailable"
+            result["error"] = "no_pdf_text_engine: PyMuPDF, pdftotext and pdf-text-tool are all unavailable"
             warnings.append(result["error"])
             return result
-        result["engine"] = "pdftotext"
-        tmp_txt = work_dir / f"{stem}.pdftotext.txt"
-        proc = subprocess.run(["pdftotext", "-layout", str(pdf_path), str(tmp_txt)], capture_output=True, text=True, timeout=120)
-        if proc.returncode != 0:
-            result["status"] = "failed"
-            result["error"] = f"pdftotext_failed: {proc.stderr[:300]}"
-            warnings.append(result["error"])
-            return result
-        raw = read_text(tmp_txt)
         pages_raw = raw.split("\f")
         result["pages"] = len([p for p in pages_raw if p.strip()]) or len(pages_raw)
         page_blocks = []
@@ -281,27 +360,53 @@ def extract_pdf(pdf_path, work_dir, fitz_mod=None):
     result["ocr_used"] = False
     result["needs_ocr"] = total_chars < 120
     if result["needs_ocr"]:
-        # Attempt OCR with tesseract when a text layer is missing.
-        tesseract = shutil.which("tesseract")
+        # Attempt OCR when a text layer is missing. Prefer tesseract, then an
+        # environment-provided ocr-tool CLI. Bound pages/time so one huge scan cannot
+        # consume the whole 900s evaluation budget.
+        max_ocr_pages = int(os.environ.get("PAPERDECK_MAX_OCR_PAGES", "24"))
+        max_ocr_seconds = float(os.environ.get("PAPERDECK_MAX_OCR_SECONDS", "240"))
+        start_ocr = time.time()
+        tesseract = find_external_tool("tesseract")
+        ocr_tool = find_external_tool("ocr-tool", "ocr_tool")
         ocr_text_ok = False
-        if tesseract and fitz_mod is not None:
+        if (tesseract or ocr_tool) and fitz_mod is not None:
             try:
-                langs_out = subprocess.run([tesseract, "--list-langs"], capture_output=True, text=True, timeout=30)
-                langs_avail = (langs_out.stdout or "") + (langs_out.stderr or "")
-                lang = "eng+chi_sim" if ("chi_sim" in langs_avail and "eng" in langs_avail) else ("chi_sim" if "chi_sim" in langs_avail else "eng")
-                if not any(x in langs_avail for x in ("eng", "chi_sim")):
-                    lang = "eng"
+                langs_avail = ""
+                lang = "eng"
+                if tesseract:
+                    langs_out = run_cli([tesseract, "--list-langs"], timeout=30)
+                    langs_avail = (langs_out.stdout or "") + (langs_out.stderr or "")
+                    if "chi_sim" in langs_avail and "eng" in langs_avail:
+                        lang = "eng+chi_sim"
+                    elif "eng" in langs_avail:
+                        lang = "eng"
+                    elif "chi_sim" in langs_avail:
+                        lang = "chi_sim"
                 ocr_dir = ensure_dir(work_dir / "ocr")
                 doc_ocr = fitz_mod.open(str(pdf_path))
                 if doc_ocr.needs_pass:
                     doc_ocr.authenticate("")
-                for pno in range(len(doc_ocr)):
+                pages_total = len(doc_ocr)
+                pages_to_process = min(pages_total, max_ocr_pages)
+                used_engine = None
+                for pno in range(pages_to_process):
+                    if time.time() - start_ocr > max_ocr_seconds:
+                        warnings.append(f"ocr_truncated: time budget {max_ocr_seconds}s reached after {pno} pages")
+                        break
                     page = doc_ocr[pno]
                     pix = page.get_pixmap(dpi=300)
                     img_path = ocr_dir / f"{stem}_ocr_p{pno+1}.png"
                     pix.save(str(img_path))
-                    proc = subprocess.run([tesseract, str(img_path), "stdout", "-l", lang, "--oem", "1", "--psm", "3"], capture_output=True, text=True, timeout=120)
-                    ocr_text = (proc.stdout or "").strip()
+                    ocr_text = ""
+                    if tesseract:
+                        proc = run_cli([tesseract, str(img_path), "stdout", "-l", lang, "--oem", "1", "--psm", "3"], timeout=120)
+                        ocr_text = (proc.stdout or "").strip()
+                        if len(ocr_text) >= 20:
+                            used_engine = "tesseract"
+                    if len(ocr_text) < 20 and ocr_tool:
+                        ocr_text, _err = extract_ocr_tool(ocr_tool, img_path, work_dir, stem, pno)
+                        if len(ocr_text) >= 20:
+                            used_engine = "ocr-tool"
                     if len(ocr_text) >= 20:
                         ocr_text_ok = True
                         result["pages_text"][pno]["text"] = ocr_text
@@ -331,16 +436,20 @@ def extract_pdf(pdf_path, work_dir, fitz_mod=None):
                                            "bbox": [40.0, y, 555.0, y + 14.0], "max_size": 0, "fonts": [], "bold_ratio": 0})
                             y += 15.0
                         page_blocks[pno] = blocks
+                if pages_total > max_ocr_pages:
+                    warnings.append(f"ocr_truncated: processed {max_ocr_pages}/{pages_total} pages; remaining pages keep original text-layer status")
                 doc_ocr.close()
                 if ocr_text_ok:
                     result["ocr_used"] = True
-                    result["ocr_engine"] = "tesseract"
-                    result["ocr_langs"] = lang
+                    result["ocr_engine"] = used_engine or "tesseract"
+                    result["ocr_langs"] = lang if used_engine == "tesseract" else None
                     result["ocr_dpi"] = 300
+                    result["ocr_pages_processed"] = pages_to_process
+                    result["ocr_truncated"] = pages_total > pages_to_process or (time.time() - start_ocr > max_ocr_seconds)
                     total_chars = sum(len(p.get("text", "")) for p in result["pages_text"])
                     result["text_chars"] = total_chars
                     result["needs_ocr"] = total_chars < 120
-                    warnings.append(f"ocr_applied: tesseract ({lang}) replaced missing text layer; verify OCR-derived numbers/units.")
+                    warnings.append(f"ocr_applied: {result['ocr_engine']} ({lang if used_engine == 'tesseract' else 'external'}) replaced missing text layer; verify OCR-derived numbers/units.")
             except Exception as exc:
                 warnings.append(f"ocr_failed: {exc}")
         if result["needs_ocr"] or not result.get("ocr_used"):
