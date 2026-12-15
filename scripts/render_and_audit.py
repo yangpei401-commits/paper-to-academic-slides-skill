@@ -886,6 +886,7 @@ def audit_deck(work_dir, out_dir=None):
     if not deck_ok:
         status = "failed"
     evidence_map = []
+    paper_quotes = paper.get("quotes") or []
     for i, sl in enumerate(plan_slides):
         evs = []
         for e in sl.get("evidence") or []:
@@ -899,10 +900,27 @@ def audit_deck(work_dir, out_dir=None):
                 except Exception:
                     ev["page_valid"] = False
             evs.append(ev)
+        slide_text = " ".join([sl.get("title", "")] + [b if isinstance(b, str) else b.get("text", "") for b in (sl.get("bullets") or [])])
+        numeric_evidence = []
+        for m in NUMERIC_UNIT_RE.finditer(slide_text):
+            num, unit = m.group(1), m.group(2)
+            token = f"{num} {unit}".strip()
+            hit = None
+            for q in paper_quotes:
+                qt = q.get("text", "")
+                if norm_for_match(num + unit) in norm_for_match(qt) or norm_for_match(num) in norm_for_match(qt):
+                    hit = q
+                    break
+            numeric_evidence.append({
+                "token": token, "number": num, "unit": unit, "verified": hit is not None,
+                "quote_id": hit.get("id") if hit else None, "page": hit.get("page") if hit else None,
+                "locator": (f"p.{hit.get('page')}" if hit else None),
+                "source_quote": clip_text(hit.get("text", ""), 220) if hit else None,
+            })
         evidence_map.append({
             "slide": i + 1, "slide_id": sl.get("id"), "title": sl.get("title"), "claim": sl.get("claim"),
             "visual": sl.get("visual"), "status": sl.get("status", "supported"),
-            "evidence": evs,
+            "evidence": evs, "numeric_evidence": numeric_evidence,
             "notes_excerpt": clip_text(sl.get("notes", ""), 300),
         })
     write_json(work_dir / "evidence_map.json", evidence_map)
