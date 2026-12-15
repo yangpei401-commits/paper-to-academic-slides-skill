@@ -17,12 +17,16 @@ All `.pptx/.ppt/.odp/.potx/.pot/.ppsx` files under `/input` are inspected
   template).
 - **single PPTX with ≤1 slide**: treated as template.
 
-If both a template and a starting deck exist, the starting deck is the edit base (it
-carries the draft the task asks to adapt), while the template path is recorded in
-`template_record.json` for provenance. If the task explicitly demands the template's
-design and the starting deck has a different master, the agent may set
-`starting_deck_pptx: null` in `case_info.json` before building; document this in the
-plan's `change_log` and `uncertainty`.
+If both a template and a starting deck exist, their theme/master/layout ZIP parts
+are compared by SHA-256. When they share the same design, the starting deck is the
+edit base (it carries the draft the task asks to adapt). When their designs differ,
+the builder keeps the **template** as the visual base to preserve the required
+master/theme/layouts, records `base_selection_reason=template_preferred_design_mismatch`,
+keeps the starting deck path in `template_record.starting_deck_reference` (content
+still available in `starting_deck.json`), and adds a warning. If both are supplied
+and the task explicitly requires a different choice, set `starting_deck_pptx` /
+`template_pptx` in `case_info.json` before building and document it in `change_log`
+and `uncertainty`.
 
 ## Builder behavior (`build_deck.py`)
 
