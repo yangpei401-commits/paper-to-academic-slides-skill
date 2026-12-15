@@ -1,0 +1,12 @@
+# Runtime Python dependencies for paper-to-academic-slides (text-only declaration).
+# The evaluation container normally provides scientific Python; install these if missing.
+python-pptx>=1.0
+PyMuPDF>=1.23
+Pillow>=10.0
+XlsxWriter>=3.0
+PyYAML>=6.0
+# Optional: python-docx (for .docx material input), lxml (python-pptx dependency)
+# System tools (best effort; adapters are provided):
+#   tesseract (OCR language packs: eng, chi_sim), pdftotext, pdftoppm
+#   soffice/libreoffice or office-renderer (PPTX -> PDF)
+#   pdf-render-tool, pdf-text-tool, ocr-tool, font-discovery (when provided by the environment)
