@@ -376,7 +376,7 @@ def draft_plan(work_dir):
             "id": f"s{len(slides)+1}", "kind": "figure" if cap.get("kind") == "figure" else "table",
             "title": clip_text(title, title_limit), "claim": clip_text(cap.get("caption", title), 160),
             "bullets": bullet_texts[:3],
-            "visual": {"type": "figure" if cap.get("kind") == "figure" else "table", "figure_id": cap.get("id"), "caption": cap.get("caption", ""), "page": cap.get("page")},
+            "visual": {"type": "figure" if cap.get("kind") == "figure" else "table", "figure_id": cap.get("id"), "caption": cap.get("caption", ""), "page": cap.get("page"), "figure_type": cap.get("figure_type"), "is_quantitative": cap.get("is_quantitative")},
             "notes": "", "evidence": evs, "status": "supported",
         })
 
