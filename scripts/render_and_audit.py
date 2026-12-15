@@ -636,6 +636,7 @@ def audit_deck(work_dir, out_dir=None):
     notes_ok_count = 0
     evidence_pages = []
     fig_ref_errors = []
+    schematic_as_data = []
     min_font_warn = []
     distortion_warn = []
     non_placeholder_text_ok = True
@@ -795,6 +796,10 @@ def audit_deck(work_dir, out_dir=None):
                     quote_failures.append({"slide": sn, "issue": "evidence_without_locator_or_quote"})
         # Slide text numbers / figure refs.
         slide_text = " ".join([sl.get("title", "")] + [b if isinstance(b, str) else b.get("text", "") for b in (sl.get("bullets") or [])])
+        vis = sl.get("visual") or {}
+        if vis.get("type") == "figure" and vis.get("figure_type") == "schematic":
+            if NUMERIC_UNIT_RE.search(slide_text) or re.search(r"(accuracy|result|improve|outperform|提升|准确率|结果|优于)", slide_text, re.I):
+                schematic_as_data.append({"slide": sn, "figure_id": vis.get("figure_id"), "caption": clip_text(vis.get("caption", ""), 80)})
         for m in NUMERIC_UNIT_RE.finditer(slide_text):
             num, unit = m.group(1), m.group(2)
             if num in {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"} and unit.lower() in {"m", "s", "h", "g", "l", "a", "v", "w", "k"}:
@@ -813,6 +818,7 @@ def audit_deck(work_dir, out_dir=None):
     add("evidence_map_complete", len(quote_failures) == 0, "fail" if any(x.get("issue") in ("no_evidence", "page_out_of_range") for x in quote_failures) else "warn", f"{len(quote_failures)} evidence issues" + (f" e.g. {quote_failures[:3]}" if quote_failures else ""))
     add("figure_table_refs_match_source", len(fig_ref_errors) == 0, "fail", f"{len(fig_ref_errors)} figure/table references not in extracted captions" + (f" e.g. {fig_ref_errors[:3]}" if fig_ref_errors else ""))
     add("numbers_units_traceable_to_source", len(number_warnings) == 0, "warn", f"{len(number_warnings)} numeric tokens with units not found in source text" + (f" e.g. {number_warnings[:4]}" if number_warnings else ""))
+    add("schematic_not_used_as_data", len(schematic_as_data) == 0, "warn", f"{len(schematic_as_data)} schematic figure slides carry quantitative/result claims" + (f" e.g. {schematic_as_data[:3]}" if schematic_as_data else ""))
 
     # Template preservation.
     if template_record.get("reference_file"):
@@ -911,7 +917,7 @@ def audit_deck(work_dir, out_dir=None):
             "image_distortion_warnings": distortion_warn, "notes_issues": notes_issues,
             "overlap_issues": overlap_issues, "notes_repetition": notes_repetition,
             "page_number_missing": page_number_missing, "table_issues": table_issues,
-            "rendered_text_mismatches": rendered_text_mismatches,
+            "rendered_text_mismatches": rendered_text_mismatches, "schematic_as_data": schematic_as_data,
         },
         "limitations": list(render_record.get("limitations") or []) + list(paper.get("warnings") or [])[:5],
     }
@@ -1119,7 +1125,7 @@ def assemble_result(work_dir, out_dir):
     for p in case_info.get("papers", []):
         pp = Path(p["path"])
         if pp.exists():
-            entry = {"id": pp.name, "path": str(pp), "role": "paper", "type": "pdf" if pp.suffix.lower() == ".pdf" else pp.suffix.lstrip("."), "sha256": sha256_file(pp), "bytes": pp.stat().st_size}
+            entry = {"id": pp.name, "path": str(pp), "role": ("paper" if paper and Path(paper.get("file", "")) == pp else "supplementary"), "type": "pdf" if pp.suffix.lower() == ".pdf" else pp.suffix.lstrip("."), "sha256": sha256_file(pp), "bytes": pp.stat().st_size}
             if paper and Path(paper.get("file", "")) == pp:
                 entry.update({"pages": paper.get("pages"), "title": paper.get("metadata", {}).get("title"), "doi": paper.get("metadata", {}).get("doi"), "extraction_engine": paper.get("engine")})
             sources.append(entry)
