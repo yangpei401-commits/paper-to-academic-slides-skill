@@ -831,6 +831,30 @@ def fill_content_slide(slide, sl, prs, paper, language, footer_override, autofit
     delete_empty_content_placeholders(slide, keep_title=True)
 
 
+def decks_share_design(a, b):
+    """Return True if two decks appear to share the same theme/master/layout parts."""
+    try:
+        za, zb = zipfile.ZipFile(a), zipfile.ZipFile(b)
+        try:
+            names_a = set(za.namelist())
+            names_b = set(zb.namelist())
+            protected = [n for n in (names_a | names_b)
+                         if n.startswith(("ppt/theme/", "ppt/slideMasters/", "ppt/slideLayouts/"))]
+            if not protected:
+                return True
+            for n in protected:
+                if n not in names_a or n not in names_b:
+                    return False
+                if hashlib.sha256(za.read(n)).hexdigest() != hashlib.sha256(zb.read(n)).hexdigest():
+                    return False
+            return True
+        finally:
+            za.close()
+            zb.close()
+    except Exception:
+        return True
+
+
 def open_presentation_compat(Presentation, path, work_dir, warnings):
     p = Path(path)
     try:
@@ -872,6 +896,19 @@ def build(work_dir, out_dir=None, pptx_name="paper_to_slides.pptx"):
     warnings = []
     autofit_log = []
 
+    original_starter_path = starter_path
+    base_selection_reason = "default"
+    if starter_path and template_path and Path(starter_path).exists() and Path(template_path).exists():
+        if decks_share_design(starter_path, template_path):
+            base_selection_reason = "starting_deck_matches_template_design"
+        else:
+            base_selection_reason = "template_preferred_design_mismatch"
+            warnings.append("Starting deck theme/master/layout parts differ from the supplied template; using the template as the visual base to preserve the required design. Starting deck content remains recorded in starting_deck.json.")
+            starter_path = None
+    elif starter_path and not template_path:
+        base_selection_reason = "starting_deck_only"
+    elif template_path and not starter_path:
+        base_selection_reason = "template_only"
     base_error = None
     template_failed = False
     if starter_path and Path(starter_path).exists():
@@ -909,6 +946,7 @@ def build(work_dir, out_dir=None, pptx_name="paper_to_slides.pptx"):
             prs.slide_height = Inches(7.5)
         base_mode = "fallback_from_scratch"
         ref_path = None
+        base_selection_reason = "fallback_no_template"
         warnings.append("No usable PPTX template or starting deck supplied; built a clean editable 16:9 presentation from scratch.")
     if base_error is not None:
         prs = Presentation()
@@ -919,6 +957,7 @@ def build(work_dir, out_dir=None, pptx_name="paper_to_slides.pptx"):
         base_mode = "fallback_from_scratch"
         ref_path = template_path or starter_path
         template_failed = True
+        base_selection_reason = "base_open_failed"
         warnings.append("Could not open the supplied template/starting deck; built a fallback deck and recorded template_preserved=false. Check the reference file format/corruption.")
 
     before_snap = prefix_snapshot(ref_path)
@@ -1022,6 +1061,8 @@ def build(work_dir, out_dir=None, pptx_name="paper_to_slides.pptx"):
         differences.append("base_open_failed")
     template_record = {
         "base_mode": base_mode,
+        "base_selection_reason": base_selection_reason,
+        "starting_deck_reference": original_starter_path,
         "reference_file": ref_path,
         "output_file": str(out_pptx),
         "template_parts_preserved": preserved,
