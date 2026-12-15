@@ -11,6 +11,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import math
@@ -848,6 +849,25 @@ def assemble_result(work_dir, out_dir):
             dst = out_dir / name
             shutil.copyfile(src, dst)
             copies[key] = dst
+    # Make copied records self-contained within the output directory (keep work_* paths for provenance).
+    render_record_out = copy.deepcopy(render_record)
+    if copies.get("deck_pdf"):
+        render_record_out["work_pdf"] = render_record.get("pdf")
+        render_record_out["pdf"] = str(copies["deck_pdf"])
+    if preview_copies:
+        render_record_out["work_previews"] = render_record.get("previews")
+        render_record_out["previews"] = [str(p) for p in preview_copies]
+    if copies.get("contact_sheet"):
+        render_record_out["work_contact_sheet"] = render_record.get("contact_sheet")
+        render_record_out["contact_sheet"] = str(copies["contact_sheet"])
+    write_json(out_dir / "render_record.json", render_record_out)
+    render_record = render_record_out
+    template_record_out = copy.deepcopy(template_record)
+    if copies.get("deck_pptx"):
+        template_record_out["work_output_file"] = template_record.get("output_file")
+        template_record_out["output_file"] = str(copies["deck_pptx"])
+    write_json(out_dir / "template_record.json", template_record_out)
+    template_record = template_record_out
     # Speaker notes markdown.
     notes_lines = [f"# Speaker notes — {plan.get('deck_title', '')}", ""]
     for i, sl in enumerate(plan.get("slides", []), 1):
@@ -966,12 +986,21 @@ def assemble_result(work_dir, out_dir):
         limitations.append(f"Render status is {render_record.get('status')}; check render_record.warnings.")
     if paper.get("needs_ocr"):
         limitations.append("PDF text layer was sparse; verify extracted content against scanned images/OCR.")
+    if paper.get("ocr_used"):
+        limitations.append(
+            f"Paper text was obtained via OCR ({paper.get('ocr_engine') or 'tesseract'}, langs={paper.get('ocr_langs')}); numeric values, units and symbols require verification against the original page images."
+        )
     uncertainties = list(plan.get("uncertainties") or [])
+    for w in paper.get("warnings", []) or []:
+        if any(k in str(w).lower() for k in ("ocr", "low_extractable", "table", "caption")):
+            uncertainties.append(f"extraction: {w}")
     for c in audit.get("checks", []):
         if not c.get("passed") and c.get("severity") == "warn":
             uncertainties.append(f"{c['id']}: {c['detail']}")
     for w in render_record.get("warnings", []):
         uncertainties.append(f"render: {w}")
+    limitations = list(dict.fromkeys(limitations))
+    uncertainties = list(dict.fromkeys(uncertainties))
     change_log = list(plan.get("change_log") or [])
     change_log += list(build_summary.get("warnings") or [])
     change_log.append(f"Built with base_mode={template_record.get('base_mode')} and rendered with {render_record.get('engine')} ({render_record.get('status')}).")
