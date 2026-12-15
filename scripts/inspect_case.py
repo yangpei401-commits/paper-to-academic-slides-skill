@@ -6,6 +6,7 @@ output_contract and available tools.  Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
@@ -508,6 +509,17 @@ def main():
     audience, audience_src = parse_audience(blob, case_obj)
     language, language_src = parse_language(blob, case_obj)
     template_rules = parse_template_rules(blob, case_obj)
+    low_blob = (task_text + "\n" + extra_text).lower()
+    starter_priority_cues = ("starting deck", "edit/adapt", "edit the deck", "modify the deck",
+                             "modify the presentation", "adapt the deck", "起始", "初稿", "待修改", "草稿")
+    template_priority_cues = ("use the template", "follow the template", "template must", "use template",
+                              "按模板", "使用模板", "必须使用模板", "模板要求")
+    if any(c in low_blob for c in starter_priority_cues) and not any(c in low_blob for c in template_priority_cues):
+        template_priority, template_priority_source = "starting_deck", "text:starter-edit-cue"
+    elif any(c in low_blob for c in template_priority_cues):
+        template_priority, template_priority_source = "template", "text:template-cue"
+    else:
+        template_priority, template_priority_source = "auto", "default:compare-hash"
 
     # Contract.
     contract = None
@@ -561,9 +573,20 @@ def main():
             pass
 
     modules = {}
-    try:
-        import importlib.util
-        for mod_name, label in [("pptx", "python-pptx"), ("pymupdf", "pymupdf"), ("fitz", "pymupdf(fitz)"), ("PIL", "Pillow"), ("docx", "python-docx"), ("yaml", "PyYAML"), ("lxml", "lxml")]:
+    dependency_status = {"critical_missing": [], "optional_missing": [], "notes": []}
+    module_specs = [
+        ("pptx", "python-pptx", True),
+        ("pymupdf", "pymupdf", True),
+        ("fitz", "pymupdf(fitz)", True),
+        ("PIL", "Pillow", True),
+        ("docx", "python-docx", False),
+        ("yaml", "PyYAML", False),
+        ("lxml", "lxml", False),
+        ("openpyxl", "openpyxl", False),
+        ("xlsxwriter", "XlsxWriter", False),
+    ]
+    for mod_name, label, critical in module_specs:
+        try:
             spec = importlib.util.find_spec(mod_name)
             if spec is not None:
                 ver = None
@@ -573,8 +596,29 @@ def main():
                 except Exception:
                     pass
                 modules[label] = ver or "available"
-    except Exception:
-        pass
+            else:
+                if critical:
+                    dependency_status["critical_missing"].append(label)
+                else:
+                    dependency_status["optional_missing"].append(label)
+        except Exception:
+            if critical:
+                dependency_status["critical_missing"].append(label)
+            else:
+                dependency_status["optional_missing"].append(label)
+    if "python-pptx" not in modules:
+        dependency_status["notes"].append("python-pptx is required to build editable PPTX; build stage will fail clearly.")
+    if "pymupdf" not in modules and "pymupdf(fitz)" not in modules:
+        dependency_status["notes"].append("PyMuPDF is unavailable; PDF extraction falls back to pdftotext/pdf-text-tool if present, and preview rendering falls back to pdftoppm.")
+    if "PyYAML" not in modules:
+        dependency_status["notes"].append("PyYAML is unavailable; native table extraction is skipped in favor of heuristic table extraction.")
+    local_tools = which_all([
+        "python3", "python", "soffice", "libreoffice", "lowriter", "libreoffice_headless",
+        "pdftotext", "pdftoppm", "pdfinfo", "tesseract", "fc-list", "fc-match",
+        "office-renderer", "office_render", "render-office", "render_pptx", "pptx2pdf", "pptx_to_pdf",
+        "pdf-text-tool", "pdf_text_tool", "pdf-render-tool", "pdf_render_tool",
+        "ocr-tool", "ocr_tool", "font-discovery", "font_discovery", "unoconv", "gs", "magick",
+    ])
     info = {
         "schema": "paperdeck/case-info/v1",
         "skill_version": SKILL_VERSION,
@@ -603,6 +647,8 @@ def main():
             "language": language,
             "language_source": language_src,
             "template_rules": template_rules,
+            "template_priority": template_priority,
+            "template_priority_source": template_priority_source,
         },
         "output_contract": contract,
         "contract_fields": contract_fields,
@@ -612,8 +658,9 @@ def main():
             "exists": bool(res_path),
             "tool_lines": tool_lines[:80],
         },
-        "local_tools": which_all(["python3", "python", "soffice", "libreoffice", "lowriter", "libreoffice_headless", "pdftotext", "pdftoppm", "pdfinfo", "tesseract", "fc-list", "resvg", "chromium", "google-chrome", "office-renderer", "office_render", "render-office", "render_pptx", "pptx2pdf", "pptx_to_pdf", "unoconv"]),
+        "local_tools": local_tools,
         "python_modules": modules,
+        "dependency_status": dependency_status,
         "warnings": warnings,
     }
     out_path = write_json(work_dir / "case_info.json", info)
