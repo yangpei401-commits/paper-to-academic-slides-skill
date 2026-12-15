@@ -198,15 +198,15 @@ warning and `finalize` sets `status: "partial"` rather than claiming a real rend
 PDF-to-PNG fallback uses PyMuPDF, `pdftoppm`, or `pdf-render-tool`; font discovery
 uses `font-discovery` or `fc-list` and records available fonts and helper commands.
 
-`render_and_audit.py audit` runs 24 checks and writes `audit_report.json/.md`:
+`render_and_audit.py audit` runs 25 checks and writes `audit_report.json/.md`:
 deck opens; slide count vs plan/constraint; speaker notes present and non-trivial;
 notes not merely repeating slide text; no full-slide image flattening; shapes within
 slide bounds; estimated text overflow; minimum font size; text shapes not overlapping;
 evidence map completeness; figure/table references resolvable; numbers with units
 traceable to source; template parts preserved; footer/page-number consistency; table
 structure; theme fonts rendered/available; preview files; PDF page count; real Office
-render; blank slides; image aspect ratio; rendered PDF text matching planned titles.
-The audit result is `success` only when there are zero `fail` checks.
+render; blank slides; image aspect ratio; rendered PDF text matching planned titles;
+schematic figures not presented as quantitative data. The audit result is `success` only when there are zero `fail` checks.
 
 After auditing, read `$WORK/audit_report.md` and `$WORK/plan_issues.json`:
 
@@ -294,7 +294,7 @@ manifest/change log, and mention it in `main_result`.
 - `scripts/extract_paper.py` — PDF text/figure/table extraction + digest.
 - `scripts/plan_deck.py` — draft/normalize/check `plan.json`.
 - `scripts/build_deck.py` — template-aware editable PPTX builder.
-- `scripts/render_and_audit.py` — real-render-or-honest-fallback, 24-check audit,
+- `scripts/render_and_audit.py` — real-render-or-honest-fallback, 25-check audit,
   output assembly and `result.json`.
 - `scripts/run_pipeline.py` — deterministic end-to-end wrapper.
 - `scripts/validate_package.py` — package self-check (text-only, sizes, required
