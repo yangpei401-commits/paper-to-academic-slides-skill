@@ -52,6 +52,16 @@ LIMIT_CUES = re.compile(
 )
 UNIT_WORDS = {"percent", "百分比", "个百分点", "fold", "倍"}
 STOP_NUM = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
+SCHEMATIC_CUES = re.compile(
+    r"\b(?:schematic|diagram|flowchart|flow chart|workflow|illustration|conceptual|architecture|pipeline|framework|overview of the (?:method|framework|system)|model structure)\b|"
+    r"示意图|流程图|框架图|模型结构|结构图|原理图|概念图",
+    re.I,
+)
+QUANT_CUES = re.compile(
+    r"\b(?:accuracy|precision|recall|f1|error|loss|score|rate|latency|time|speedup|improvement|performance|benchmark|comparison|results?|curve|distribution|ablation)\b|"
+    r"准确率|精确率|召回率|误差|损失|性能|提升|对比|结果|分布|耗时|消融",
+    re.I,
+)
 
 
 def load_fitz():
@@ -623,10 +633,21 @@ def extract_pdf(pdf_path, work_dir, fitz_mod=None):
                         except Exception as exc:
                             warnings.append(f"vector figure render failed p{pno}: {exc}")
                 block_sections[b["block_index"]] = dict(current_section)
+                is_schematic = bool(SCHEMATIC_CUES.search(full_cap))
+                is_quant = bool(QUANT_CUES.search(full_cap)) or bool(NUMERIC_UNIT_RE.search(full_cap))
+                if kind == "table":
+                    figure_type = "table"
+                elif is_schematic and not is_quant:
+                    figure_type = "schematic"
+                elif is_quant:
+                    figure_type = "data"
+                else:
+                    figure_type = "illustration"
                 entry = {
                     "id": key, "kind": kind, "label": label, "caption": full_cap,
                     "page": pno, "bbox": [float(x) for x in b["bbox"]], "image": img_path, "image_bbox": img_bbox,
                     "block_index": b["block_index"], "section": current_section["title"],
+                    "figure_type": figure_type, "is_quantitative": bool(is_quant or kind == "table"),
                 }
                 # Attach matching table data.
                 if kind == "table":
@@ -634,12 +655,12 @@ def extract_pdf(pdf_path, work_dir, fitz_mod=None):
                         tbest = min(table_objs_by_page[pno], key=lambda tb: abs(tb["bbox"][1] - b["bbox"][1]))
                         entry["table_rows"] = tbest["rows"]
                         entry["table_bbox"] = tbest["bbox"]
-                        tables.append({"id": key, "page": pno, "caption": full_cap, "rows": tbest["rows"], "bbox": tbest["bbox"], "image": None})
+                        tables.append({"id": key, "page": pno, "caption": full_cap, "rows": tbest["rows"], "bbox": tbest["bbox"], "image": None, "figure_type": "table", "is_quantitative": True})
                     else:
                         rows = heuristic_table_rows([x for x in text_blocks if x["block_index"] != b["block_index"]], b["bbox"], page_height)
                         if rows:
                             entry["table_rows"] = rows
-                            tables.append({"id": key, "page": pno, "caption": full_cap, "rows": rows, "bbox": b["bbox"], "image": None, "method": "text_block_heuristic"})
+                            tables.append({"id": key, "page": pno, "caption": full_cap, "rows": rows, "bbox": b["bbox"], "image": None, "method": "text_block_heuristic", "figure_type": "table", "is_quantitative": True})
                         elif fitz_mod is not None and result.get("engine") == "pymupdf":
                             # Render the region near the table caption as an image fallback.
                             try:
