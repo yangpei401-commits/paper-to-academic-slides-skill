@@ -13,6 +13,7 @@
 - Failure handling preserves an already built editable deck/PDF/previews as a partial deliverable.
 - Package validator scans broader credential patterns and warns about Windows absolute paths; requirements declaration added.
 - Captions now carry `figure_type` (`schematic`/`data`/`table`/`illustration`) and `is_quantitative`; audit warns when schematic figures are paired with quantitative/result claims, and non-primary papers are marked `supplementary` in source records.
+- `extract_paper.py` no longer skips native table detection solely because PyYAML is absent (falls back with a recorded warning if `find_tables` fails) and records equation-like blocks in `paper.json`/digest for review.
 
 ## 1.0.0
 - Initial submission version: template/starting-deck-aware editable PPTX generation, page-level evidence mapping, speaker notes, LibreOffice/helper render with honest schematic fallback, 18-check audit, contract result assembly, and local synthetic case tests.
