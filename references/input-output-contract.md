@@ -46,7 +46,9 @@ slide limits). If both `case.json` and `task.md` specify a count, check
 | Field | Meaning |
 | --- | --- |
 | `case_id` | Original case id. |
-| `status` | `success` when audit passes and real Office render succeeded; `partial` when a limitation (fallback render, OCR, unresolved/failed extraction) prevents full success; `failed` for unrecoverable extraction/build failure. |
+| `status` | `success` when audit passes, no OCR/fallback limitation applies, and a real Office render succeeded; `partial` when fallback render, OCR text, template open failure, or unresolved contract field applies; `failed` for unrecoverable extraction/build failure. |
+| `status_reasons` | Machine-readable list of reasons contributing to `partial`/`failed` (for example `render_partial`, `ocr_text_requires_verification`, `contract_fields_unresolved`). |
+| `dependency_status` | In `case_info.json`: critical/optional missing Python modules and notes; the pipeline fails early only for missing python-pptx. |
 | `main_result` | Structured summary: status, slide count, title, deck paths, key artifacts, audit summary. |
 | `editable_file` / `editable_deck` | Path to the editable `.pptx`. |
 | `pdf` | Path to the rendered/exported PDF. |
@@ -82,10 +84,11 @@ it is reported in `uncertainty` rather than silently omitted.
   PowerPoint) produced the PDF/PNGs.
 - `partial`: deck is usable and editable, but at least one limitation exists —
   commonly schematic fallback preview (no real Office renderer), OCR-derived text,
-  or an unresolved contract field. The limitation is listed in `limitations` and
-  `render_record`.
+  template open failure, or an unresolved contract field. The cause is listed in
+  `status_reasons`, `limitations`, and `render_record`.
 - `failed`: no usable deck could be produced (e.g., unreadable PDF and no text).
-  A `result.json` with reasons is still written.
+  A `result.json` with reasons is still written. If a deck was already built before
+  a later stage failed, it is preserved as `partial` with its PDF/previews.
 
 Never change `status` to `success` if `render_record.is_real_office_render` is false
 or if audit has failures. The evaluator can inspect these fields.
