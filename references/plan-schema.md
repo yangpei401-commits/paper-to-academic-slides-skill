@@ -110,8 +110,10 @@ only and is not tied to any hidden evaluation case.
 - String bullets are converted to `{text, level: 0}` internally for the builder;
   both forms are accepted in `plan.json`.
 - If `slide_count_mode == "exact"` and there are too many slides, non-essential
-  slides (backup, extra bullets, then figures) are dropped; if too few, clearly
-  labeled backup slides are appended.
+  slides (backup, extra bullets, then figures) are dropped; if there are too few,
+  the draft first expands substantive continuation slides from unused quotes
+  (results/method/background/discussion/conclusion) and only then appends clearly
+  labeled backup slides.
 - If `slide_count_mode == "max"`, slides beyond the limit are dropped; no padding is
   required beyond the target the draft chose, but `normalize --fix-count` will pad to
   the target when the plan has fewer slides than `target_slide_count`.
