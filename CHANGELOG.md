@@ -1,0 +1,17 @@
+# Changelog
+
+## 1.1.0
+- Added explicit target-language checks (`language_mismatch`) in `plan_deck.py check`.
+- Improved automatic slide expansion order: continuation slides are inserted beside their section instead of appended after the conclusion.
+- Template vs starting-deck conflicts now honor explicit task cues (`template_priority`) before falling back to theme/master/layout hash comparison.
+- Added render adapters/probes for environment tools (`office-renderer`, `pdf-render-tool`, `pdf-text-tool`, `ocr-tool`, `font-discovery`), bounded command timeouts, and richer render records.
+- OCR is bounded by page/time budgets (`PAPERDECK_MAX_OCR_PAGES`, `PAPERDECK_MAX_OCR_SECONDS`) and can fall back to `ocr-tool`; PDF text fallback can use `pdf-text-tool`.
+- Dependency status is recorded during inspection; the pipeline fails early with an explicit message if python-pptx is missing.
+- Audit expanded with text-overlap, notes-repetition, footer/page-number, table-structure, system-font-availability, and rendered-text-consistency checks.
+- OCR now marks result status `partial` consistently with the documented contract; status reasons are recorded; unresolved contract fields also force `partial`.
+- Contract mapping has broader aliases and conservative value-shape adaptation for list/dict examples.
+- Failure handling preserves an already built editable deck/PDF/previews as a partial deliverable.
+- Package validator scans broader credential patterns and warns about Windows absolute paths; requirements declaration added.
+
+## 1.0.0
+- Initial submission version: template/starting-deck-aware editable PPTX generation, page-level evidence mapping, speaker notes, LibreOffice/helper render with honest schematic fallback, 18-check audit, contract result assembly, and local synthetic case tests.
