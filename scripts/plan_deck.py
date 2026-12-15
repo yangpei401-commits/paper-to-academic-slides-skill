@@ -114,6 +114,11 @@ def cap_evidence(cap, paper_name):
 
 def note_for(kind, locator, claim, next_title, language, section="", title=""):
     shown = clip_text(title or claim, 60).rstrip("….") or "this slide"
+    sec = (str(section or "") + " " + shown).lower()
+
+    def has(words):
+        return any(w in sec for w in words)
+
     if language == "zh":
         base = f"证据定位：{locator}。" if locator else ""
         if kind == "title":
@@ -122,6 +127,14 @@ def note_for(kind, locator, claim, next_title, language, section="", title=""):
             tail = f"下一页过渡到「{clip_text(next_title, 40)}」。" if next_title else ""
             return base + f"围绕「{shown}」先说明图/表展示的对象、变量与单位，再指向支持本页主张的那一处变化或对比；不要把示意图当实验数据，也不要把图注之外的解释当成本文结论。若被追问样本、误差或实验条件，回到原文“{section or locator}”核对。{tail}"
         tail = f"讲完这一页后过渡到「{clip_text(next_title, 40)}」，说明它承接了本页的哪条证据。" if next_title else "结尾留出提问时间，只回答原文证据支持的范围。"
+        if has(("method", "approach", "方法", "实验", "训练", "流程")):
+            return base + f"围绕「{shown}」按输入—处理—输出的顺序讲清关键步骤与参数，只点出原文给出的模块/设置，不补充未报告的细节；回到 {locator or '原文'} 说明每个参数或对比条件对应的句子。{tail}"
+        if has(("result", "discussion", "结果", "讨论", "评估")):
+            return base + f"围绕「{shown}」先指出比较对象、指标与单位，再指向 {locator or '原文'} 中支持该数值或趋势的句子/图表；说明提升是相对哪个基线，遇到未报告的条件直接说明未验证。{tail}"
+        if has(("limitation", "局限", "边界", "未来")):
+            return base + f"围绕「{shown}」说明结论成立的数据范围、任务条件与未测试场景，强调这些是原文明确写出的边界而非泛泛而谈；被追问时回到 {locator or '原文'} 引用对应句子。{tail}"
+        if has(("conclusion", "结论", "总结")):
+            return base + f"围绕「{shown}」收束主线：重申问题、方法、最重要的定量结果与适用条件，不引入页面之外的新数据；回到 {locator or '原文'} 标明结论出处。{tail}"
         return base + f"围绕「{shown}」先给出一句结论，再回到原文 {locator or '相关段落'} 指出支撑该结论的具体句子，说明关键条件、比较对象或适用边界；不要把要点逐条念完，被追问时只补充原文有依据的细节。{tail}"
     base = f"Evidence: {locator}. " if locator else ""
     if kind == "title":
@@ -130,6 +143,14 @@ def note_for(kind, locator, claim, next_title, language, section="", title=""):
         tail = f" Transition to the next slide: {clip_text(next_title, 50)}." if next_title else ""
         return base + f"Frame '{shown}' by naming what the figure/table shows and its units, then point to the specific pattern or comparison supporting the claim. Do not present schematics as data or extend the caption beyond what the paper states. Refer back to '{section or locator}' for sample size or conditions if asked.{tail}"
     tail = f" Transition to {clip_text(next_title, 50)} and state which evidence it continues." if next_title else " Close by stating the scope supported by the paper."
+    if has(("method", "approach", "experimental", "training")):
+        return base + f"Frame '{shown}' as an input-process-output summary: name only the modules and settings the paper reports, and point to {locator or 'the source'} for each parameter or comparison condition. Avoid adding implementation details not stated in the paper.{tail}"
+    if has(("result", "discussion", "evaluation")):
+        return base + f"Frame '{shown}' by naming the comparison group, metric, and unit, then point to {locator or 'the source'} for the sentence/visual supporting the reported value or trend; state explicitly which baseline the gain is relative to.{tail}"
+    if has(("limitation", "scope", "future")):
+        return base + f"Frame '{shown}' by stating the reported data range, task conditions, and untested settings; make clear these boundaries are stated in the paper and return to {locator or 'the source'} if asked for the exact wording.{tail}"
+    if has(("conclusion", "summary")):
+        return base + f"Frame '{shown}' as the closing takeaway: restate the problem, method, key quantitative result, and scope without introducing new numbers; cite {locator or 'the source'} for the concluding statement.{tail}"
     return base + f"Frame '{shown}' with a one-sentence takeaway, then point to {locator or 'the source'} for the specific sentence or visual that supports it. Clarify the key condition or comparison without reading the bullets verbatim; stay within the reported scope if asked for detail.{tail}"
 
 
@@ -142,6 +163,8 @@ def draft_plan(work_dir):
         return None, [{"severity": "error", "code": "no_extracted_paper", "message": "paper.json missing or extraction failed"}]
     constraints = case_info.get("constraints", {})
     language = constraints.get("language") or "zh"
+    bullet_limit = 72 if language == "zh" else 125
+    title_limit = 48 if language == "zh" else 110
     label = TITLES.get(language, TITLES["en"])
     target, mode, min_allowed, max_allowed = target_slide_count(constraints, paper)
     paper_name = paper.get("name", "paper.pdf")
@@ -206,7 +229,7 @@ def draft_plan(work_dir):
     def add_content_slide(sid, kind, title, bullets, evqs, extra_notes=""):
         clean_bullets = []
         for b in bullets[:4]:
-            txt = shorten(b, 125)
+            txt = shorten(b, bullet_limit)
             if txt and all(norm_for_match(txt) != norm_for_match(x) for x in clean_bullets):
                 clean_bullets.append(txt)
         evs = [q_evidence(q, paper_name) for q in evqs[:4]]
@@ -217,13 +240,18 @@ def draft_plan(work_dir):
                 evs = [{"source": paper_name, "page": 1, "locator": "p.1", "quote": "", "note": "source front matter"}]
         loc = evs[0]["locator"] if evs else "paper"
         slides.append({
-            "id": sid, "kind": kind, "title": clip_text(title, 110), "claim": clip_text(bullets[0] if bullets else title, 160),
+            "id": sid, "kind": kind, "title": clip_text(title, title_limit), "claim": clip_text(bullets[0] if bullets else title, 160),
             "bullets": clean_bullets, "visual": {"type": "none"},
             "notes": "", "notes_extra": extra_notes,
             "evidence": evs, "status": "supported",
         })
 
     extra_uncertainties = []
+    if paper.get("ocr_used"):
+        extra_uncertainties.append(
+            "PDF 文本来自 OCR，数值、单位与符号需对照原始页面图像核验。" if language == "zh" else
+            "Text was obtained via OCR; numeric values, units and symbols should be verified against the original page images."
+        )
 
     def finish(slides):
         slides = fit_slide_count(slides, target, mode, max_allowed)
@@ -338,15 +366,15 @@ def draft_plan(work_dir):
             page_q = [q for q in body_quotes if q.get("page") == cap.get("page") and q.get("claim_cue")][:2]
         bullet_texts = []
         for q in page_q:
-            t = shorten(q["text"], 125)
+            t = shorten(q["text"], bullet_limit)
             if all(norm_for_match(t) != norm_for_match(b) for b in bullet_texts):
                 bullet_texts.append(t)
         if not bullet_texts and cap_short:
-            bullet_texts.append(shorten(cap_short, 125))
+            bullet_texts.append(shorten(cap_short, bullet_limit))
         evs = [cap_evidence(cap, paper_name)] + [q_evidence(q, paper_name) for q in page_q[:2]]
         slides.append({
             "id": f"s{len(slides)+1}", "kind": "figure" if cap.get("kind") == "figure" else "table",
-            "title": clip_text(title, 110), "claim": clip_text(cap.get("caption", title), 160),
+            "title": clip_text(title, title_limit), "claim": clip_text(cap.get("caption", title), 160),
             "bullets": bullet_texts[:3],
             "visual": {"type": "figure" if cap.get("kind") == "figure" else "table", "figure_id": cap.get("id"), "caption": cap.get("caption", ""), "page": cap.get("page")},
             "notes": "", "evidence": evs, "status": "supported",
@@ -384,6 +412,65 @@ def draft_plan(work_dir):
     if len(c_sel) < 1:
         c_sel = body_quotes[-1:] or quotes[-1:]
     add_content_slide(f"s{len(slides)+1}", "conclusion", label["conclusion"], [q["text"] for q in c_sel[:3]], c_sel[:2])
+
+    # 6b. If more slides are required (exact/large target), expand with substantive
+    # continuation slides from unused quotes before falling back to backup padding.
+    used_ids = {e.get("quote_id") for s in slides for e in (s.get("evidence") or []) if e.get("quote_id")}
+    used_bullets = {norm_for_match(b) for s in slides for b in (s.get("bullets") or [])}
+
+    def next_unused(pool):
+        out = []
+        for q in pool:
+            if q.get("id") in used_ids:
+                continue
+            txt = q.get("text", "")
+            if len(txt) < 25 or norm_for_match(txt) in used_bullets or norm_for_match(shorten(txt, bullet_limit)) in used_bullets:
+                continue
+            out.append(q)
+        return out
+
+    discussion_q = [q for q in body_quotes if re.search(r"discussion|conclusion|讨论|结论", q.get("section", ""), re.I)]
+    continuation = [
+        (label["results"] + (" (cont.)" if language == "en" else "（补充）"), result_q + abstract_q),
+        (label["method"] + (" details" if language == "en" else "细节"), method_q),
+        ("Background" if language == "en" else "研究背景", intro_q + goal_pool),
+        ("Discussion and scope" if language == "en" else "讨论与适用边界", discussion_q),
+        (label["conclusion"] + (" (cont.)" if language == "en" else "（补充）"), conclusion_q + abstract_q),
+    ]
+    while len(slides) < target:
+        added = False
+        for title, pool in continuation:
+            cands = next_unused(pool)[:2]
+            if not cands:
+                continue
+            btexts = []
+            for q in cands:
+                t = shorten(q["text"], bullet_limit)
+                if norm_for_match(t) in used_bullets:
+                    continue
+                if all(norm_for_match(t) != norm_for_match(x) for x in btexts):
+                    btexts.append(t)
+            if not btexts:
+                continue
+            uniq_title = clip_text(title, title_limit)
+            n = 1
+            while any(s.get("title") == uniq_title for s in slides):
+                n += 1
+                suffix = f" ({n})" if language == "en" else f"（{n}）"
+                uniq_title = clip_text(title, max(12, title_limit - len(suffix))) + suffix
+            slides.append({
+                "id": f"s{len(slides)+1}", "kind": "bullets", "title": uniq_title,
+                "claim": clip_text(btexts[0], 160), "bullets": btexts, "visual": {"type": "none"},
+                "notes": "", "evidence": [q_evidence(q, paper_name) for q in cands], "status": "supported",
+            })
+            for q in cands:
+                used_ids.add(q.get("id"))
+            for b in btexts:
+                used_bullets.add(norm_for_match(b))
+            added = True
+            break
+        if not added:
+            break
 
     # 7. Source/evidence backup slide if room.
     if len(slides) < target:
@@ -588,13 +675,16 @@ def check_plan(plan, paper_combined, case_info):
         slide_texts.append(slide_all)
         if not title:
             issues.append({"severity": "error", "code": "missing_title", "slide": sn, "message": "slide has no title"})
-        if len(title) > 130:
-            issues.append({"severity": "warn", "code": "long_title", "slide": sn, "message": f"title length {len(title)} > 130 chars"})
+        lang_check = plan.get("language") or "en"
+        title_warn = 48 if lang_check == "zh" else 110
+        bullet_warn = 75 if lang_check == "zh" else 135
+        if len(title) > title_warn:
+            issues.append({"severity": "warn", "code": "long_title", "slide": sn, "message": f"title length {len(title)} > {title_warn} chars"})
         if len(bullets) > 6:
             issues.append({"severity": "error", "code": "too_many_bullets", "slide": sn, "message": f"{len(bullets)} bullets > 6"})
         for b in bullets:
-            if len(b) > 170:
-                issues.append({"severity": "warn", "code": "long_bullet", "slide": sn, "message": f"bullet length {len(b)} > 170 chars"})
+            if len(b) > bullet_warn:
+                issues.append({"severity": "warn", "code": "long_bullet", "slide": sn, "message": f"bullet length {len(b)} > {bullet_warn} chars"})
         if not evidence:
             issues.append({"severity": "error", "code": "missing_evidence", "slide": sn, "message": "slide has no evidence locator"})
         for e in evidence:
