@@ -207,7 +207,7 @@ def extract_pdf(pdf_path, work_dir, fitz_mod=None):
         "file": str(pdf_path), "name": pdf_path.name, "sha256": sha256_file(pdf_path), "stem": stem,
         "engine": None, "pages": 0, "encrypted": False, "ocr_used": False,
         "metadata": {}, "sections": [], "captions": [], "tables": [], "quotes": [],
-        "pages_text": [], "page_images": [], "warnings": warnings, "status": "success",
+        "equations": [], "pages_text": [], "page_images": [], "warnings": warnings, "status": "success",
     }
     fitz_mod = fitz_mod or load_fitz()[0]
     if fitz_mod is not None:
@@ -521,38 +521,35 @@ def extract_pdf(pdf_path, work_dir, fitz_mod=None):
     tables = []
 
     # Try table detection once per document before closing (re-open for tables).
+    # Do not gate on PyYAML here: if find_tables() cannot run in this environment,
+    # the per-caption heuristic/table-region fallback below still applies.
     table_objs_by_page = {}
     if fitz_mod is not None and result.get("engine") == "pymupdf":
         try:
-            import importlib.util
-            has_yaml = importlib.util.find_spec("yaml") is not None
-        except Exception:
-            has_yaml = False
-        if has_yaml:
-            try:
-                tdoc = fitz_mod.open(str(pdf_path))
-                if tdoc.needs_pass:
-                    tdoc.authenticate("")
-                for pno in range(1, len(tdoc) + 1):
-                    page = tdoc[pno - 1]
-                    if hasattr(page, "find_tables"):
-                        try:
-                            tabs = page.find_tables()
-                            tl = []
-                            for t in getattr(tabs, "tables", []):
-                                try:
-                                    rows = t.extract()
-                                except Exception:
-                                    rows = []
-                                if rows and any(any(c not in (None, "") for c in row) for row in rows):
-                                    tl.append({"bbox": [float(x) for x in t.bbox], "rows": [[("" if c is None else str(c)) for c in row] for row in rows]})
-                            if tl:
-                                table_objs_by_page[pno] = tl
-                        except Exception:
-                            pass
-                tdoc.close()
-            except Exception:
-                pass
+            tdoc = fitz_mod.open(str(pdf_path))
+            if tdoc.needs_pass:
+                tdoc.authenticate("")
+            for pno in range(1, len(tdoc) + 1):
+                page = tdoc[pno - 1]
+                if hasattr(page, "find_tables"):
+                    try:
+                        tabs = page.find_tables()
+                        tl = []
+                        for t in getattr(tabs, "tables", []):
+                            try:
+                                rows = t.extract()
+                            except Exception:
+                                rows = []
+                            if rows and any(any(c not in (None, "") for c in row) for row in rows):
+                                tl.append({"bbox": [float(x) for x in t.bbox], "rows": [[("" if c is None else str(c)) for c in row] for row in rows]})
+                        if tl:
+                            table_objs_by_page[pno] = tl
+                    except Exception as exc:
+                        if pno == 1:
+                            warnings.append(f"find_tables unavailable or failed; using heuristic table fallback: {exc}")
+            tdoc.close()
+        except Exception as exc:
+            warnings.append(f"table detection failed: {exc}")
 
     for pno, blocks in enumerate(page_blocks, start=1):
         text_blocks = [b for b in blocks if b["type"] == "text" and b["text"].strip()]
@@ -725,6 +722,11 @@ def extract_pdf(pdf_path, work_dir, fitz_mod=None):
                         "claim_cue": bool(CLAIM_CUES.search(s)),
                     })
                 continue
+            compact_eq = norm_ws(b["text"])
+            if (len(compact_eq) <= 300 and re.search(r"(=|≈|≤|≥|∑|∫|√|∇|∂|\\frac|\\sum|\\alpha|\\beta|\\gamma|\\theta)", compact_eq)
+                    and not re.match(r"^[A-Z][a-z]+(?:\s+[a-z]+){6,}", compact_eq)
+                    and (compact_eq.count("=") >= 1 or re.search(r"[∑∫√∇∂\\]", compact_eq))):
+                result.setdefault("equations", []).append({"page": pno, "block_index": b["block_index"], "text": compact_eq, "bbox": [float(x) for x in b.get("bbox", [0, 0, 0, 0])]})
             sents = split_sentences(b["text"])
             for si, s in enumerate(sents):
                 if len(s) < 10:
@@ -796,6 +798,11 @@ def build_digest(papers, constraints, max_chars=42000):
             rows_note = f" table_rows={len(c.get('table_rows', []))}" if c.get("table_rows") else ""
             lines.append(f"- `{c['id']}` | p.{c['page']} | {c['label']} | {img_note}{rows_note} | {clip_text(c['caption'], 420)}")
         lines.append("")
+        if p.get("equations"):
+            lines.append("### Equation-like blocks (text/LaTeX only; inspect page images for authoritative rendering)")
+            for eq in p.get("equations", [])[:15]:
+                lines.append(f"- p.{eq['page']} b{eq['block_index']}: {clip_text(eq['text'], 220)}")
+            lines.append("")
         # Key numeric sentences
         numeric = [q for q in p.get("quotes", []) if q.get("has_number") and q.get("kind") == "body" and len(q["text"]) <= 500]
         # dedupe near duplicates
