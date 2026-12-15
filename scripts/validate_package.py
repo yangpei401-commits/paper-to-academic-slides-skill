@@ -28,8 +28,14 @@ REQUIRED = [
 SECRET_PATTERNS = [
     re.compile(r"\basp_[A-Za-z0-9]{20,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
-    re.compile(r"(?i)(?:api[_-]?key|token)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{16,}"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{20,}"),
+    re.compile(r"(?i)(?:api[_-]?key|token|secret|password)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{16,}"),
+    re.compile(r"(?i)\b(?:PLAYGROUND_TOKEN|GITHUB_TOKEN|GH_TOKEN|OPENAI_API_KEY)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{12,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
 ]
+WINDOWS_ABS_RE = re.compile(r"\b[A-Za-z]:\\[^\s\"'`]+")
 
 
 def parse_frontmatter(text):
@@ -88,6 +94,8 @@ def main():
         for pat in SECRET_PATTERNS:
             if pat.search(text):
                 errors.append(f"credential-like string found in {rel}")
+        if ext in (".md", ".json", ".txt", ".py") and WINDOWS_ABS_RE.search(text):
+            warnings.append(f"Windows absolute path-like text in {rel}; prefer portable paths in docs unless documenting a platform convention")
         if ext == ".py":
             try:
                 compile(text, str(p), "exec")
