@@ -17,16 +17,18 @@ All `.pptx/.ppt/.odp/.potx/.pot/.ppsx` files under `/input` are inspected
   template).
 - **single PPTX with ≤1 slide**: treated as template.
 
-If both a template and a starting deck exist, their theme/master/layout ZIP parts
-are compared by SHA-256. When they share the same design, the starting deck is the
-edit base (it carries the draft the task asks to adapt). When their designs differ,
-the builder keeps the **template** as the visual base to preserve the required
-master/theme/layouts, records `base_selection_reason=template_preferred_design_mismatch`,
-keeps the starting deck path in `template_record.starting_deck_reference` (content
-still available in `starting_deck.json`), and adds a warning. If both are supplied
-and the task explicitly requires a different choice, set `starting_deck_pptx` /
-`template_pptx` in `case_info.json` before building and document it in `change_log`
-and `uncertainty`.
+If both a template and a starting deck exist, `inspect_case.py` first reads explicit
+task cues (`starting_deck_priority_task` when the task says to edit/adapt a starting
+deck or uses 起始/初稿/修改 cues; `template_priority_task` when it explicitly requires
+a template). With no explicit cue (`auto`), their theme/master/layout ZIP parts are
+compared by SHA-256: when they share the same design, the starting deck is the edit
+base; when their designs differ, the builder keeps the **template** as the visual base
+to preserve the required master/theme/layouts (`template_preferred_design_mismatch`).
+In all cases the starting deck path stays in `template_record.starting_deck_reference`
+(content is available in `starting_deck.json`) and design decisions are recorded in
+`base_selection_reason` and warnings. If both are supplied and the task explicitly
+requires a different choice, set `starting_deck_pptx` / `template_pptx` in
+`case_info.json` before building and document it in `change_log` and `uncertainty`.
 
 ## Builder behavior (`build_deck.py`)
 
@@ -86,8 +88,11 @@ Discovery order for a real Office renderer:
 LibreOffice is called headlessly with a temporary user profile
 (`--headless --nologo --nodefault --nofirststartwizard -env:UserInstallation=... --convert-to pdf --outdir ...`).
 Helper CLIs are tried with common argument styles (`pptx pdf`, `--out`, `--output`,
-`--outdir`). PowerPoint COM is **disabled by default** and only attempted when
-`PAPERDECK_ENABLE_POWERPOINT=1` (it can hang in sandboxes).
+`--outdir`, `-o`, `--pptx/--pdf`, `render`, `convert`); `pdf-render-tool` is used as a
+PDF→PNG fallback when PyMuPDF/pdftoppm are unavailable. `font-discovery` or `fc-list`
+records available system fonts. `render_record.json` also stores tried helper
+`helper_commands` and `font_tools`. PowerPoint COM is **disabled by default** and only
+attempted when `PAPERDECK_ENABLE_POWERPOINT=1` (it can hang in sandboxes).
 
 If the real PDF exists, PyMuPDF renders each page to `previews/slide-XX.png` at the
 requested DPI, collects embedded fonts, and builds a contact sheet. If no real
@@ -106,31 +111,32 @@ warnings, limitations, and a content hash of the PPTX.
 
 ## Audit checks (`render_and_audit.py audit`)
 
-The audit reads the actual output PPTX (not the plan) and produces 18 checks:
+The audit reads the actual output PPTX (not the plan) and produces 24 checks:
 
-1. `deck_opens` — python-pptx opens the file.
+1. `deck_exists_and_opens` — python-pptx opens the file.
 2. `slide_count_matches_plan` — slide count equals plan length.
-3. `slide_count_meets_constraint` — obeys exact/max constraint.
-4. `speaker_notes_present` — every slide has notes ≥ 25 chars.
-5. `no_full_slide_image` — no single picture occupies the full slide (anti-flattening).
-6. `shapes_within_slide_bounds` — shape bounding boxes are inside the slide (small
-   tolerance).
-7. `text_overflow_risk` — estimated text height fits shape height (warn/fail on
-   severe risk).
+3. `slide_count_constraint` — obeys exact/max constraint when specified.
+4. `all_slides_have_notes` — every slide has substantive notes.
+5. `slides_not_full_page_images` — no single picture occupies most of the slide (anti-flattening).
+6. `shapes_within_slide_bounds` — shape bounding boxes are inside the slide (small tolerance).
+7. `text_overflow_absent` — estimated text height fits shape height (warn/fail on severe risk).
 8. `minimum_font_size` — explicit/effective text sizes at or above usable floors.
-9. `evidence_map_complete` — every slide has ≥1 evidence item with source/page/locator.
-10. `figure_table_refs_resolve` — each referenced figure/table exists in extraction or
-    assets.
-11. `numbers_units_traceable` — values with units appear in the paper text.
-12. `template_parts_preserved` — protected theme/master/layout hashes unchanged.
-13. `preview_files_present` — one preview PNG per slide.
-14. `pdf_page_count_matches` — PDF page count equals slide count.
-15. `real_office_render` — true only if a real Office engine produced the PDF; writes
-    a WARN (not FAIL) if the fallback was used, and `finalize` marks status `partial`.
-16. `no_blank_slides` — no slide with only decorative/empty content.
-17. `theme_fonts_rendered` — compares reference theme fonts with fonts embedded in
-    the rendered PDF and warns on complete substitution.
-18. `image_aspect_ratio` — inserted images are not meaningfully distorted.
+9. `text_shapes_no_overlap` — text-bearing shapes do not largely overlap (geometry heuristic).
+10. `notes_not_repetitive` — speaker notes do not merely repeat slide text.
+11. `evidence_map_complete` — every slide has ≥1 evidence item with source/page/locator.
+12. `figure_table_refs_match_source` — each referenced figure/table exists in extraction.
+13. `numbers_units_traceable_to_source` — values with units appear in the paper text.
+14. `template_parts_preserved` — protected theme/master/layout hashes unchanged.
+15. `footer_page_number_consistency` — page numbers/footers present when expected.
+16. `table_structure_valid` — native tables have at least 2 rows and 2 columns.
+17. `theme_fonts_rendered` — compares reference theme fonts with fonts embedded in the rendered PDF and warns on complete substitution.
+18. `theme_fonts_available` — compares theme fonts with discovered system fonts when available.
+19. `render_previews_present` — one preview PNG per slide.
+20. `render_pdf_page_count` — PDF page count equals slide count.
+21. `real_office_render` — true only if a real Office engine produced the PDF; writes a WARN (not FAIL) if the fallback was used, and `finalize` marks status `partial`.
+22. `no_blank_preview_pages` — no blank preview page detected.
+23. `image_aspect_ratio_preserved` — inserted images are not meaningfully distorted.
+24. `rendered_text_matches_plan` — planned titles appear in rendered PDF text when a real render exists.
 
 `audit_report.json` holds machine-readable results; `audit_report.md` is the readable
 checklist. Fix any `fail` and re-run the affected stages. A WARN for fallback render
