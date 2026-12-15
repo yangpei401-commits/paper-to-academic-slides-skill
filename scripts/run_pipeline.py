@@ -10,8 +10,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -35,8 +37,11 @@ def run_step(name, cmd, cwd=None, timeout=300):
     return proc.returncode, out, err
 
 
-def write_failure_result(work, output, stage, reason, input_dir=None):
-    """Always leave a contract-visible result.json when a fatal step stops the pipeline."""
+def write_failure_result(work, output, stage, reason, input_dir=None, partial=False):
+    """Always leave a contract-visible result.json when a fatal step stops the pipeline.
+    If a built deck already exists, preserve it as a partial deliverable instead of
+    discarding it.
+    """
     result_path = Path(output) / "result.json"
     if result_path.exists():
         return False
@@ -47,6 +52,7 @@ def write_failure_result(work, output, stage, reason, input_dir=None):
         return False
     work = Path(work)
     output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
     case_info = read_json(work / "case_info.json", {}) or {}
     paper = read_json(work / "paper.json", {}) or {}
     case_id = case_info.get("case_id")
@@ -77,7 +83,38 @@ def write_failure_result(work, output, stage, reason, input_dir=None):
                 break
         except Exception:
             pass
-    summary = {"status": "failed", "stage": stage, "reason": reason, "case_id": case_id, "artifacts": []}
+    deck_src = work / "deck" / "paper_to_slides.pptx"
+    deck_out = None
+    if deck_src.exists() and (partial or deck_src.stat().st_size > 1000):
+        try:
+            shutil.copyfile(deck_src, output / "paper_to_slides.pptx")
+            deck_out = str(output / "paper_to_slides.pptx")
+        except Exception:
+            deck_out = None
+    pdf_out = None
+    previews_out = []
+    for src_name, dst_name in (("render/paper_to_slides.pdf", "paper_to_slides.pdf"),):
+        src = work / src_name
+        if src.exists():
+            try:
+                if Path(src).resolve() != (output / dst_name).resolve():
+                    shutil.copyfile(src, output / dst_name)
+                pdf_out = str(output / dst_name)
+            except Exception:
+                pass
+    prev_dir = work / "render" / "previews"
+    if prev_dir.exists():
+        out_prev = output / "previews"
+        out_prev.mkdir(parents=True, exist_ok=True)
+        for p in sorted(prev_dir.glob("slide-*.png")):
+            try:
+                shutil.copyfile(p, out_prev / p.name)
+                previews_out.append(str(out_prev / p.name))
+            except Exception:
+                pass
+    persisted = bool(deck_out)
+    result_status = "partial" if persisted else "failed"
+    summary = {"status": result_status, "stage": stage, "reason": reason, "case_id": case_id, "artifacts": []}
     sources = []
     for f in case_info.get("files", []) or []:
         try:
@@ -89,22 +126,23 @@ def write_failure_result(work, output, stage, reason, input_dir=None):
     result = {
         "schema": "paper-to-slides-result/v1",
         "case_id": case_id,
-        "status": "failed",
+        "status": result_status,
         "main_result": summary,
-        "editable_file": None,
-        "editable_deck": None,
-        "pdf": None,
-        "preview_images": [],
-        "preview_files": [],
-        "artifacts": [],
-        "files": [],
+        "editable_file": deck_out,
+        "editable_deck": deck_out,
+        "pdf": pdf_out,
+        "preview_images": previews_out,
+        "preview_files": previews_out,
+        "artifacts": ([{"id": "editable_presentation", "path": deck_out, "kind": "pptx"}] if deck_out else []),
+        "files": ({"editable_presentation": deck_out} if deck_out else {}),
         "evidence_map": [],
-        "slide_plan": {"path": None, "slides": []},
+        "slide_plan": {"path": str(work / "plan.json") if (work / "plan.json").exists() else None, "slides": []},
         "sources": sources,
-        "uncertainty": [f"Pipeline stopped at {stage}: {reason}"],
-        "uncertainties": [f"Pipeline stopped at {stage}: {reason}"],
-        "limitations": ["Fatal stage failure; no fabricated deck or scientific claims were produced."],
+        "uncertainty": [f"Pipeline stopped at {stage}: {reason}"] + (["Existing built deck preserved as partial deliverable; render/audit may be incomplete."] if persisted else []),
+        "uncertainties": [f"Pipeline stopped at {stage}: {reason}"] + (["Existing built deck preserved as partial deliverable; render/audit may be incomplete."] if persisted else []),
+        "limitations": (["Fatal stage failure after build; preserved existing editable deck and available previews."] if persisted else ["Fatal stage failure; no fabricated deck or scientific claims were produced."]),
         "change_log": [f"Failed at {stage}: {reason}"],
+        "status_reasons": [f"failure_at_{stage}"],
         "render_record": {"status": "not_run", "is_real_office_render": False},
         "template_record": {},
         "audit": {"status": "not_run"},
@@ -142,10 +180,14 @@ def main():
     py = sys.executable or "python3"
     plan_path = Path(args.plan) if args.plan else work / "plan.json"
     steps = []
+    start_time = time.time()
+    budget_seconds = float(os.environ.get("PAPERDECK_BUDGET_SECONDS", "900") or 900)
 
     def step(name, args_list, timeout=300, allow_fail=False):
-        rc, out, err = run_step(name, [py] + args_list, timeout=timeout)
-        steps.append({"step": name, "returncode": rc})
+        remaining = budget_seconds - (time.time() - start_time)
+        effective_timeout = max(10, min(timeout, int(remaining - 15))) if remaining > 25 else max(10, int(remaining))
+        rc, out, err = run_step(name, [py] + args_list, timeout=effective_timeout)
+        steps.append({"step": name, "returncode": rc, "timeout_s": effective_timeout})
         if rc != 0 and not allow_fail:
             raise SystemExit(f"Pipeline stopped at {name} (exit {rc})")
         return rc
@@ -157,6 +199,21 @@ def main():
         if args.case:
             inspect_cmd += ["--case", args.case]
         step("inspect", inspect_cmd)
+        # Preflight: dependency status is recorded by inspect_case; fail early only for
+        # a missing module that makes editable PPTX building impossible.
+        try:
+            ci = json.loads((work / "case_info.json").read_text(encoding="utf-8"))
+            dep = ci.get("dependency_status") or {}
+            if dep.get("critical_missing"):
+                print("[preflight] critical missing: " + ", ".join(dep.get("critical_missing", [])))
+            for note in dep.get("notes", []):
+                print("[preflight] " + note)
+            if "python-pptx" in (dep.get("critical_missing") or []):
+                raise SystemExit("Pipeline stopped at preflight (missing python-pptx)")
+        except SystemExit:
+            raise
+        except Exception as exc:
+            print(f"[preflight] dependency check warning: {exc}")
         # 2 extract
         step("extract", [str(HERE / "extract_paper.py"), "--input", args.input, "--work", str(work)])
         if args.extract_only:
@@ -199,9 +256,9 @@ def main():
                 reason += f" | extraction_error={pr.get('error')}"
         except Exception:
             pass
-        wrote = write_failure_result(work, output, stage, reason, input_dir=args.input)
+        wrote = write_failure_result(work, output, stage, reason, input_dir=args.input, partial=(work / "deck" / "paper_to_slides.pptx").exists())
         status = {
-            "status": "failed",
+            "status": "partial" if (work / "deck" / "paper_to_slides.pptx").exists() else "failed",
             "input": args.input, "work": str(work), "output": str(output),
             "stage": stage, "error": reason, "steps": steps,
             "result_json": str(output / "result.json"),
