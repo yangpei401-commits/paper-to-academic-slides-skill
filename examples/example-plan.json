@@ -1,0 +1,83 @@
+{
+  "_note": "SYNTHETIC EXAMPLE ONLY. Values refer to a fictional demo paper, not a real/hidden case.",
+  "schema": "paper-to-slides-plan/v1",
+  "case_id": "example-demo",
+  "language": "en",
+  "deck_title": "A Lightweight Method for Spectral Classification",
+  "subtitle": "A. Zhang, B. Li - Demo Institute - 2026",
+  "constraints": {
+    "slide_count": 4,
+    "slide_count_mode": "exact",
+    "target_slide_count": 4,
+    "duration_minutes": 6,
+    "audience": "undergraduate research seminar"
+  },
+  "draft_note": "Example of a reviewed plan. Replace all content with the actual paper's quotes and values.",
+  "slides": [
+    {
+      "id": "s1",
+      "kind": "title",
+      "title": "A Lightweight Method for Spectral Classification",
+      "claim": "A compact calibration and attention pipeline improves spectral classification accuracy.",
+      "bullets": [],
+      "visual": {"type": "none"},
+      "notes": "Open with the paper's question: can a small pipeline improve spectral classification without expensive calibration? Preview the accuracy result and the two experiments that support it.",
+      "evidence": [
+        {"source": "paper.pdf", "page": 1, "locator": "p.1", "quote": "We introduce SpecLite, a lightweight calibration and attention pipeline that improves classification accuracy from 62.0% to 88.0% on the DemoSpec benchmark.", "quote_id": "p1_b1_s1", "section": "Abstract"}
+      ],
+      "status": "supported"
+    },
+    {
+      "id": "s2",
+      "kind": "bullets",
+      "title": "Approach",
+      "claim": "SpecLite combines baseline-aware normalization with channel attention and is trained on 1000-1600 nm spectra.",
+      "bullets": [
+        "Baseline-aware normalization plus a channel-attention classifier.",
+        "Inputs normalized to 1000-1600 nm with 4 nm spacing.",
+        "Trained with batch size 32 for 40 epochs, learning rate 0.001, five seeds."
+      ],
+      "visual": {"type": "none"},
+      "notes": "Explain the two components and the training setup; point listeners to the Methods page if they ask about hyperparameters. Transition to the test-set accuracy figure.",
+      "evidence": [
+        {"source": "paper.pdf", "page": 2, "locator": "p.2 Section 2. Methods", "quote": "SpecLite combines a baseline-aware normalization module with a channel-attention classifier.", "quote_id": "p2_b1_s1", "section": "2. Methods"}
+      ],
+      "status": "supported"
+    },
+    {
+      "id": "s3",
+      "kind": "figure",
+      "title": "Test-set accuracy",
+      "claim": "SpecLite reaches 88.0% accuracy, 14 points above the best baseline.",
+      "bullets": [
+        "88.0% vs 74.0% for Method A and 62.0% for the baseline.",
+        "Low-signal subset gains 26.0 percentage points."
+      ],
+      "visual": {"type": "figure", "figure_id": "fig1", "page": 3},
+      "notes": "Read the three bars, then the low-signal subset result. State that the comparison uses the same DemoSpec benchmark; do not generalize beyond the reported spectral range.",
+      "evidence": [
+        {"source": "paper.pdf", "page": 3, "locator": "p.3 Fig. 1", "quote": "SpecLite achieves 88.0% accuracy on the DemoSpec test set, compared with 62.0% for the baseline and 74.0% for Method A.", "quote_id": "p3_b4_s1", "section": "3. Results"}
+      ],
+      "status": "supported"
+    },
+    {
+      "id": "s4",
+      "kind": "conclusion",
+      "title": "Limitations and takeaway",
+      "claim": "Gains are reported only for spectral data between 1000 nm and 1600 nm; clinical and industrial deployment remain untested.",
+      "bullets": [
+        "Evaluation limited to 1000-1600 nm spectra.",
+        "Not yet tested in clinical or industrial settings."
+      ],
+      "visual": {"type": "none"},
+      "notes": "Close on the stated scope limits, then give the takeaway within that range. Avoid claiming deployment readiness; mention that wider spectral and field validation remain future work.",
+      "evidence": [
+        {"source": "paper.pdf", "page": 4, "locator": "p.4 Section 4. Discussion", "quote": "The gains are consistent across five seeds, but the evaluation is limited to spectral data between 1000 nm and 1600 nm.", "quote_id": "p4_b1_s1", "section": "4. Discussion"}
+      ],
+      "status": "supported"
+    }
+  ],
+  "uncertainties": [],
+  "change_log": ["Synthetic example plan; not from a real extraction."],
+  "source_paper": "paper.pdf"
+}
