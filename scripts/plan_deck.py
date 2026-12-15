@@ -354,21 +354,37 @@ def draft_plan(work_dir):
             cap_body = re.sub(r"^\s*" + re.escape(label_txt) + r"\s*[.:：\-—]?\s*", "", cap_body)
         cap_sents = split_sentences(cap_body)
         cap_short = shorten(cap_sents[0] if cap_sents else cap_body, 72)
+        is_schematic = cap.get("figure_type") == "schematic"
         sep = "：" if language == "zh" else ": "
         title = f"{label_txt}{sep}{cap_short}" if label_txt else cap_short
-        # Choose numeric sentences on same page or in results section (exclude captions).
-        page_q = [q for q in result_q if q.get("page") == cap.get("page") and q.get("has_number")][:2]
-        if not page_q:
-            page_q = [q for q in body_quotes if q.get("page") == cap.get("page") and q.get("has_number")][:2]
-        if not page_q:
-            page_q = [q for q in result_q if q.get("has_number")][ri:ri+2]
-        if not page_q:
-            page_q = [q for q in body_quotes if q.get("page") == cap.get("page") and q.get("claim_cue")][:2]
+        if is_schematic:
+            # Do not pair a schematic/illustration caption with numeric result
+            # sentences on the same page; use caption text and non-numeric context.
+            page_q = [q for q in body_quotes if q.get("page") == cap.get("page") and not q.get("has_number") and len(q.get("text", "")) >= 25][:2]
+        else:
+            # Choose numeric sentences on same page or in results section (exclude captions).
+            page_q = [q for q in result_q if q.get("page") == cap.get("page") and q.get("has_number")][:2]
+            if not page_q:
+                page_q = [q for q in body_quotes if q.get("page") == cap.get("page") and q.get("has_number")][:2]
+            if not page_q:
+                page_q = [q for q in result_q if q.get("has_number")][ri:ri+2]
+            if not page_q:
+                page_q = [q for q in body_quotes if q.get("page") == cap.get("page") and q.get("claim_cue")][:2]
         bullet_texts = []
         for q in page_q:
             t = shorten(q["text"], bullet_limit)
             if all(norm_for_match(t) != norm_for_match(b) for b in bullet_texts):
                 bullet_texts.append(t)
+        if is_schematic:
+            bullet_texts = []
+            for s in cap_sents[:2]:
+                t = shorten(s, bullet_limit)
+                if t and all(norm_for_match(t) != norm_for_match(b) for b in bullet_texts):
+                    bullet_texts.append(t)
+            banner = "示意图/流程图，仅用于说明结构或流程，不作为实验数据。" if language == "zh" else "Schematic/illustration only; not experimental data."
+            if all(norm_for_match(banner) != norm_for_match(b) for b in bullet_texts):
+                bullet_texts.append(banner)
+            bullet_texts = bullet_texts[:3]
         if not bullet_texts and cap_short:
             bullet_texts.append(shorten(cap_short, bullet_limit))
         evs = [cap_evidence(cap, paper_name)] + [q_evidence(q, paper_name) for q in page_q[:2]]
