@@ -431,15 +431,39 @@ def draft_plan(work_dir):
 
     discussion_q = [q for q in body_quotes if re.search(r"discussion|conclusion|讨论|结论", q.get("section", ""), re.I)]
     continuation = [
-        (label["results"] + (" (cont.)" if language == "en" else "（补充）"), result_q + abstract_q),
-        (label["method"] + (" details" if language == "en" else "细节"), method_q),
-        ("Background" if language == "en" else "研究背景", intro_q + goal_pool),
-        ("Discussion and scope" if language == "en" else "讨论与适用边界", discussion_q),
-        (label["conclusion"] + (" (cont.)" if language == "en" else "（补充）"), conclusion_q + abstract_q),
+        ("results", label["results"] + (" (cont.)" if language == "en" else "（补充）"), result_q + abstract_q),
+        ("method", label["method"] + (" details" if language == "en" else "细节"), method_q),
+        ("background", "Background" if language == "en" else "研究背景", intro_q + goal_pool),
+        ("discussion", "Discussion and scope" if language == "en" else "讨论与适用边界", discussion_q),
+        ("conclusion", label["conclusion"] + (" (cont.)" if language == "en" else "（补充）"), conclusion_q + abstract_q),
     ]
+
+    def insertion_index(kind):
+        if kind == "background":
+            return min(2, len(slides))
+        if kind == "method":
+            for i, s in enumerate(slides):
+                if s.get("title") == label["method"]:
+                    return i + 1
+            return min(3, len(slides))
+        if kind == "results":
+            for i, s in enumerate(slides):
+                if s.get("title") == label["limitations"]:
+                    return i
+            for i, s in enumerate(slides):
+                if s.get("kind") == "conclusion":
+                    return i
+            return len(slides)
+        if kind == "discussion":
+            for i, s in enumerate(slides):
+                if s.get("kind") == "conclusion":
+                    return i
+            return len(slides)
+        return len(slides)
+
     while len(slides) < target:
         added = False
-        for title, pool in continuation:
+        for kind, title, pool in continuation:
             cands = next_unused(pool)[:2]
             if not cands:
                 continue
@@ -458,11 +482,12 @@ def draft_plan(work_dir):
                 n += 1
                 suffix = f" ({n})" if language == "en" else f"（{n}）"
                 uniq_title = clip_text(title, max(12, title_limit - len(suffix))) + suffix
-            slides.append({
+            new_slide = {
                 "id": f"s{len(slides)+1}", "kind": "bullets", "title": uniq_title,
                 "claim": clip_text(btexts[0], 160), "bullets": btexts, "visual": {"type": "none"},
                 "notes": "", "evidence": [q_evidence(q, paper_name) for q in cands], "status": "supported",
-            })
+            }
+            slides.insert(max(1, min(insertion_index(kind), len(slides))), new_slide)
             for q in cands:
                 used_ids.add(q.get("id"))
             for b in btexts:
@@ -685,6 +710,15 @@ def check_plan(plan, paper_combined, case_info):
         for b in bullets:
             if len(b) > bullet_warn:
                 issues.append({"severity": "warn", "code": "long_bullet", "slide": sn, "message": f"bullet length {len(b)} > {bullet_warn} chars"})
+        for txt in [title] + list(bullets):
+            if not isinstance(txt, str) or len(txt.strip()) < 10:
+                continue
+            cjk = len(re.findall(r"[\u4e00-\u9fff]", txt))
+            latin = len(re.findall(r"[A-Za-z]", txt))
+            if lang_check == "zh" and cjk == 0 and latin >= 12:
+                issues.append({"severity": "warn", "code": "language_mismatch", "slide": sn, "message": "target language is zh but text looks English; translate/rewrite before delivery"})
+            elif lang_check == "en" and cjk >= 6 and cjk > latin:
+                issues.append({"severity": "warn", "code": "language_mismatch", "slide": sn, "message": "target language is en but text looks Chinese; translate/rewrite before delivery"})
         if not evidence:
             issues.append({"severity": "error", "code": "missing_evidence", "slide": sn, "message": "slide has no evidence locator"})
         for e in evidence:
