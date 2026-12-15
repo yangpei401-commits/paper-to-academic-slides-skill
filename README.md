@@ -15,6 +15,8 @@ speaker notes, rendered previews, and a contract-complete `result.json`.
   `plan.json` schema, template/render contract, quality checklist, troubleshooting.
 - [`examples/`](examples/) — synthetic minimal case/task/plan examples (explicitly
   labeled; not hidden evaluation cases).
+- [`requirements.txt`](requirements.txt) — dependency and system-tool declaration.
+- [`CHANGELOG.md`](CHANGELOG.md) — version history (current `1.1.0`).
 - [`scripts/`](scripts/) — deterministic pipeline:
   `inspect_case.py` → `extract_paper.py` → `plan_deck.py` → `build_deck.py` →
   `render_and_audit.py` → `finalize` (or `run_pipeline.py`), plus
@@ -35,27 +37,39 @@ python3 "$SKILL_DIR/scripts/run_pipeline.py" --input /input --work /app/work --o
 ## Design highlights
 
 - **Actual input reading + evidence**: PyMuPDF text/figures/tables/sections, OCR
-  fallback for scanned PDFs, sentence-level quotes with page/block ids, quote and
-  number/unit traceability checks.
+  fallback for scanned PDFs (tesseract or `ocr-tool`, bounded page/time budgets),
+  sentence-level quotes with page/block ids, quote and number/unit traceability
+  checks, and target-language mismatch warnings.
 - **Template fidelity**: keeps master/theme/layouts and protected-part SHA-256
-  hashes; supports template-only, starting-deck adaptation, and clean fallback mode.
-- **Honest rendering**: uses LibreOffice/helper when available; otherwise writes a
-  clearly labeled schematic preview and records `is_real_office_render=false` with
-  `status=partial`. Never claims an Office render that did not happen.
+  hashes; supports template-only, starting-deck adaptation, clean fallback mode,
+  task-cue-aware template/starting-deck priority, and records font availability.
+- **Honest rendering**: uses LibreOffice/office-renderer/pdf-render-tool helpers
+  when available; otherwise writes a clearly labeled schematic preview and records
+  `is_real_office_render=false` with `status=partial`. Never claims an Office render
+  that did not happen.
 - **Contract completeness**: mirrors explicit output paths (for example
-  `deliverables/deck.pptx`), maps every `output_contract` field, and records
-  inferred/unresolved fields, sources, uncertainty and change log.
+  `deliverables/deck.pptx`), maps every `output_contract` field with broad aliases
+  and conservative shape adaptation, records inferred/unresolved fields, status
+  reasons, sources, uncertainty and change log.
 - **Robust failure handling**: corrupt/encrypted PDFs and fatal stages still leave a
-  truthful `result.json` with `status=failed` and the failing stage/reason.
+  truthful `result.json`; if a deck was already built, it is preserved as a partial
+  deliverable with its PDF/previews instead of being discarded.
+- **Richer audit**: 24 checks including text overlap, note repetition, footer/page
+  numbering, table structure, system-font availability, and rendered-text
+  consistency, in addition to evidence, template, render and layout checks.
 
 ## Local verification status
 
-Three synthetic cases (English template + exact 7 slides; Chinese starting deck +
-max 6 slides + nested contract paths; scanned PDF + OCR + exact 5 slides) and a
-corrupt-PDF failure test were run locally. All successful builds passed the
-18-check audit with 0 failures and 1 warning (`real_office_render` fallback) on the
-development machine, which has no LibreOffice; real Office rendering is expected in
-the evaluation container when `office-renderer`/LibreOffice is available.
+Synthetic cases (English template + exact 7 slides; Chinese starting deck +
+max 6 slides + nested contract paths; scanned PDF + OCR + exact 5 slides), a
+10-slide exact expansion case, template/starting-deck matching and mismatching
+combinations, and a corrupt-PDF failure test were run locally. All successful
+builds passed the 24-check audit with 0 failures and 1 warning
+(`real_office_render` fallback) on the development machine, which has no
+LibreOffice; real Office rendering is expected in the evaluation container when
+`office-renderer`/LibreOffice is available. Local `result.json.status` is
+`partial` whenever rendering is a schematic fallback or OCR was used, and
+`status_reasons` names the cause.
 
 No API keys, tokens, credentials, binary outputs, or test artifacts are included in
 this repository. See [`SUBMISSION.md`](SUBMISSION.md) for full details and limits.
