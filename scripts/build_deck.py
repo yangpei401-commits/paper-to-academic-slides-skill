@@ -655,7 +655,7 @@ def fill_content_slide(slide, sl, prs, paper, language, footer_override, autofit
         if sh.is_placeholder:
             continue
         try:
-            if sh.shape_type in (13, 19) or sh.has_table:  # PICTURE=13, TABLE=19
+            if sh.shape_type in (13, 19, 3) or sh.has_table or getattr(sh, "has_chart", False):  # PICTURE/TABLE/CHART+SmartArt
                 area = (sh.width or 0) * (sh.height or 0) / (prs.slide_width * prs.slide_height)
                 if area > 0.08:
                     stale_visual_shapes.append(sh)
@@ -898,8 +898,16 @@ def build(work_dir, out_dir=None, pptx_name="paper_to_slides.pptx"):
 
     original_starter_path = starter_path
     base_selection_reason = "default"
+    priority = (case_info.get("constraints") or {}).get("template_priority") or "auto"
     if starter_path and template_path and Path(starter_path).exists() and Path(template_path).exists():
-        if decks_share_design(starter_path, template_path):
+        if priority == "starting_deck":
+            base_selection_reason = "starting_deck_priority_task"
+            warnings.append("Task cues explicitly ask to edit/adapt the starting deck; keeping the starting deck as the edit base even though a template was supplied.")
+        elif priority == "template":
+            base_selection_reason = "template_priority_task"
+            warnings.append("Task cues explicitly require the supplied template; using the template as the visual base and keeping starting-deck content in starting_deck.json.")
+            starter_path = None
+        elif decks_share_design(starter_path, template_path):
             base_selection_reason = "starting_deck_matches_template_design"
         else:
             base_selection_reason = "template_preferred_design_mismatch"
