@@ -111,7 +111,7 @@ warnings, limitations, and a content hash of the PPTX.
 
 ## Audit checks (`render_and_audit.py audit`)
 
-The audit reads the actual output PPTX (not the plan) and produces 24 checks:
+The audit reads the actual output PPTX (not the plan) and produces 25 checks:
 
 1. `deck_exists_and_opens` — python-pptx opens the file.
 2. `slide_count_matches_plan` — slide count equals plan length.
@@ -137,6 +137,7 @@ The audit reads the actual output PPTX (not the plan) and produces 24 checks:
 22. `no_blank_preview_pages` — no blank preview page detected.
 23. `image_aspect_ratio_preserved` — inserted images are not meaningfully distorted.
 24. `rendered_text_matches_plan` — planned titles appear in rendered PDF text when a real render exists.
+25. `schematic_not_used_as_data` — schematic figures are not presented with quantitative/result claims.
 
 `audit_report.json` holds machine-readable results; `audit_report.md` is the readable
 checklist. Fix any `fail` and re-run the affected stages. A WARN for fallback render
