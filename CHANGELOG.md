@@ -15,6 +15,7 @@
 - Captions now carry `figure_type` (`schematic`/`data`/`table`/`illustration`) and `is_quantitative`; audit warns when schematic figures are paired with quantitative/result claims, and non-primary papers are marked `supplementary` in source records.
 - `extract_paper.py` no longer skips native table detection solely because PyYAML is absent (falls back with a recorded warning if `find_tables` fails) and records equation-like blocks in `paper.json`/digest for review.
 - `evidence_map.json` now includes per-slide `numeric_evidence` with the matched source quote, page, locator, and verification flag for every number+unit token.
+- Draft planner no longer pairs schematic/illustration figure captions with numeric result sentences: schematic slides now carry caption text and an explicit "not experimental data" note. Verified with a complex two-column synthetic case containing equations, schematic figure, data figure, and table.
 
 ## 1.0.0
 - Initial submission version: template/starting-deck-aware editable PPTX generation, page-level evidence mapping, speaker notes, LibreOffice/helper render with honest schematic fallback, 18-check audit, contract result assembly, and local synthetic case tests.
