@@ -1,0 +1,32 @@
+{
+  "_note": "SYNTHETIC EXAMPLE ONLY. Not a hidden evaluation case. Shows supported case.json fields.",
+  "case_id": "example-demo",
+  "language": "en",
+  "slide_count": 4,
+  "slide_count_mode": "exact",
+  "duration_minutes": 6,
+  "audience": "undergraduate research seminar",
+  "paper": "paper.pdf",
+  "template": "template.pptx",
+  "template_rules": {
+    "preserve_master": true,
+    "footer_text": "Example Lab - Academic Seminar"
+  },
+  "output_contract": {
+    "required": [
+      "case_id",
+      "status",
+      "editable_deck",
+      "preview_images",
+      "evidence_map",
+      "uncertainty",
+      "change_log"
+    ],
+    "paths": {
+      "editable_deck": "deliverables/deck.pptx",
+      "pdf": "deliverables/deck.pdf",
+      "evidence_map": "deliverables/evidence_map.json",
+      "slide_plan": "deliverables/slide_plan.json"
+    }
+  }
+}
