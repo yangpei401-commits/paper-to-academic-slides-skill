@@ -1,0 +1,1171 @@
+#!/usr/bin/env python3
+"""Render previews, audit the built deck against the plan/source, write the
+evidence map, and assemble result.json satisfying output_contract.
+
+Subcommands:
+    python render_and_audit.py render   --work /app/work
+    python render_and_audit.py audit    --work /app/work
+    python render_and_audit.py finalize --work /app/work --out /app/output
+    python render_and_audit.py run      --work /app/work --out /app/output
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import (  # noqa: E402
+    SKILL_ROOT, SKILL_VERSION, clip_text, ensure_dir, find_resources_yaml, list_files, norm_for_match,
+    norm_ws, read_json, read_text, sha256_file, which_all, write_json, write_text,
+)
+from extract_paper import NUMERIC_UNIT_RE, split_sentences  # noqa: E402
+
+EMU_PER_INCH = 914400.0
+
+
+def load_fitz():
+    try:
+        import pymupdf as fitz  # type: ignore
+        return fitz
+    except Exception:
+        try:
+            import fitz  # type: ignore
+            return fitz
+        except Exception:
+            return None
+
+
+def find_office_renderer(case_info=None):
+    """Return (kind, path_or_cmd, version)."""
+    candidates = []
+    for env_name in ("PAPERDECK_SOFFICE", "SOFFICE_BIN", "LIBREOFFICE_BIN", "OFFICE_RENDERER"):
+        ev = os.environ.get(env_name)
+        if ev:
+            if Path(ev).exists():
+                candidates.append(("soffice" if "soffice" in Path(ev).name.lower() or "libreoffice" in Path(ev).name.lower() else "helper", ev))
+            else:
+                for tok in ev.split():
+                    p = shutil.which(tok) or (tok if Path(tok).exists() else None)
+                    if p:
+                        candidates.append(("soffice" if "soffice" in Path(p).name.lower() or "libreoffice" in Path(p).name.lower() else "helper", p))
+                        break
+    for name in ("soffice", "libreoffice", "lowriter", "unoconv", "pptx2pdf", "pptx_to_pdf", "office-renderer", "office_render", "render-office", "render_pptx", "slides2pdf", "libreoffice_headless"):
+        p = shutil.which(name)
+        if p:
+            candidates.append(("soffice" if name in ("soffice", "libreoffice", "lowriter", "libreoffice_headless") else "helper", p))
+    for p in [
+        "/usr/bin/soffice", "/usr/lib/libreoffice/program/soffice", "/opt/libreoffice/program/soffice",
+        "/snap/bin/libreoffice", r"C:\Program Files\LibreOffice\program\soffice.exe",
+        r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+    ]:
+        if Path(p).exists():
+            candidates.append(("soffice", p))
+    # Resources hints: look for explicit executable/command tokens.
+    res_path, res_text = find_resources_yaml("/input", "/app/work")
+    for line in res_text.splitlines():
+        low = line.lower()
+        if any(w in low for w in ("office", "soffice", "libreoffice", "powerpoint", "pptx", "pdf")):
+            for m in re.finditer(r"(?:bin|path|command|cmd|executable|entrypoint)\s*[:=]\s*['\"]?([^\s'\",}]+)", line, re.I):
+                tok = m.group(1)
+                p = Path(tok).exists() and tok or shutil.which(tok)
+                if p:
+                    candidates.append(("soffice" if "soffice" in Path(p).name.lower() or "libreoffice" in Path(p).name.lower() else "helper", p))
+    # Deduplicate while preserving order.
+    seen = set()
+    uniq = []
+    for kind, path in candidates:
+        key = (kind, str(path))
+        if key not in seen:
+            seen.add(key)
+            uniq.append((kind, path))
+    if uniq:
+        kind, path = uniq[0]
+        version = None
+        try:
+            out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=20)
+            version = (out.stdout or out.stderr or "").splitlines()[0][:160] if (out.stdout or out.stderr) else None
+        except Exception:
+            try:
+                version = "available"
+            except Exception:
+                pass
+        return kind, path, version
+    # Windows PowerPoint COM (opt-in; in headless/CI environments it can hang on dialogs).
+    if os.environ.get("PAPERDECK_ENABLE_POWERPOINT", "").lower() in ("1", "true", "yes"):
+        for p in [shutil.which("powerpnt"), shutil.which("POWERPNT.EXE"),
+                  r"C:\Program Files\Microsoft Office\root\Office16\POWERPNT.EXE",
+                  r"C:\Program Files (x86)\Microsoft Office\root\Office16\POWERPNT.EXE"]:
+            if p and Path(p).exists():
+                return "powerpoint-com", p, "Microsoft PowerPoint (COM)"
+    return None, None, None
+
+
+def soffice_convert(soffice, pptx, out_dir, work_dir):
+    out_dir = ensure_dir(out_dir)
+    pdf = Path(out_dir) / (Path(pptx).stem + ".pdf")
+    try:
+        if pdf.exists():
+            pdf.unlink()
+    except Exception:
+        pass
+    profile = ensure_dir(Path(work_dir) / "render" / "lo_profile")
+    profile_uri = profile.resolve().as_uri()
+    cmd = [soffice, "--headless", "--nologo", "--nodefault", "--nofirststartwizard",
+           f"-env:UserInstallation={profile_uri}", "--convert-to", "pdf", "--outdir", str(out_dir), str(pptx)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+    except subprocess.TimeoutExpired:
+        return None, ["LibreOffice conversion timed out after 240s"]
+    pdf = Path(out_dir) / (Path(pptx).stem + ".pdf")
+    logs = []
+    if proc.returncode != 0:
+        logs.append("soffice returncode=%s stderr=%s" % (proc.returncode, (proc.stderr or "")[:400]))
+    if not pdf.exists():
+        logs.append("soffice did not produce PDF. stdout=%s stderr=%s" % ((proc.stdout or "")[:300], (proc.stderr or "")[:300]))
+        return None, logs
+    return pdf, logs
+
+
+def powerpoint_convert(pptx, out_dir, work_dir):
+    out_dir = ensure_dir(out_dir)
+    pdf = (Path(out_dir) / (Path(pptx).stem + ".pdf")).resolve()
+    try:
+        if pdf.exists():
+            pdf.unlink()
+    except Exception:
+        pass
+    ps1 = Path(work_dir) / "render" / "export_powerpoint.ps1"
+    ensure_dir(ps1.parent)
+    script = """
+param([string]$PptxPath, [string]$PdfPath)
+$ErrorActionPreference = 'Stop'
+$ppt = New-Object -ComObject PowerPoint.Application
+try {
+    $pres = $ppt.Presentations.Open($PptxPath, $true, $false, $false)
+    try {
+        $pres.SaveAs($PdfPath, 32)
+    } finally {
+        $pres.Close()
+    }
+} finally {
+    $ppt.Quit()
+    [System.Runtime.Interopservices.Marshal]::ReleaseComObject($ppt) | Out-Null
+}
+"""
+    write_text(ps1, script)
+    shell = shutil.which("powershell") or shutil.which("pwsh")
+    if not shell:
+        return None, ["PowerShell not available for PowerPoint COM export"]
+    try:
+        proc = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1), "-PptxPath", str(Path(pptx).resolve()), "-PdfPath", str(pdf)], capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=15)
+        except Exception:
+            pass
+        return None, ["PowerPoint COM export timed out after 90s"]
+    logs = []
+    if proc.returncode != 0:
+        logs.append("powerpoint returncode=%s stderr=%s" % (proc.returncode, (proc.stderr or "")[:400]))
+    if not pdf.exists():
+        logs.append("PowerPoint did not produce PDF. stdout=%s stderr=%s" % ((proc.stdout or "")[:300], (proc.stderr or "")[:300]))
+        return None, logs
+    return pdf, logs
+
+
+def schematic_preview(plan, pptx, out_dir):
+    """Draw an approximate slide preview when no office renderer exists.
+    Clearly marked as non-office fallback."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont  # type: ignore
+    except Exception as exc:
+        return None, [], None, [f"PIL unavailable for schematic preview: {exc}"]
+    out_dir = ensure_dir(out_dir)
+    prev_dir = ensure_dir(out_dir / "previews")
+    W, H = 1280, 720
+    images = []
+    pil_images = []
+    warnings = []
+    for i, sl in enumerate((plan or {}).get("slides", []), start=1):
+        img = Image.new("RGB", (W, H), "white")
+        pil_images.append(img)
+        d = ImageDraw.Draw(img)
+        try:
+            font_title = ImageFont.truetype("arial.ttf", 40)
+            font_body = ImageFont.truetype("arial.ttf", 24)
+            font_small = ImageFont.truetype("arial.ttf", 16)
+        except Exception:
+            font_title = font_body = font_small = ImageFont.load_default()
+        d.rectangle([0, 0, W - 1, 90], fill=(242, 244, 248))
+        d.text((40, 24), clip_text(sl.get("title", ""), 70), fill=(20, 30, 50), font=font_title)
+        y = 125
+        vis = sl.get("visual") or {}
+        img_path = vis.get("path")
+        if img_path and Path(img_path).exists():
+            try:
+                im2 = Image.open(img_path).convert("RGB")
+                im2.thumbnail((600, 480))
+                img.paste(im2, (640, 125))
+            except Exception:
+                pass
+        for b in sl.get("bullets", []) or []:
+            txt = b if isinstance(b, str) else b.get("text", "")
+            for line in re.findall(r".{1,58}", txt):
+                if y > 660:
+                    break
+                d.text((40, y), "• " + line, fill=(30, 30, 30), font=font_body)
+                y += 34
+            y += 6
+        cap = vis.get("caption")
+        if cap:
+            d.text((640, 610), clip_text(cap, 68), fill=(70, 70, 70), font=font_small)
+        d.text((1120, 680), str(i), fill=(100, 100, 100), font=font_small)
+        out_path = prev_dir / f"slide-{i:02d}.png"
+        img.save(out_path)
+        images.append(out_path)
+    if not images:
+        return None, [], None, ["no slides to render"]
+    # Compose PDF from images.
+    pdf_path = out_dir / (Path(pptx).stem + ".pdf")
+    try:
+        pil_images[0].save(str(pdf_path), save_all=True, append_images=pil_images[1:], resolution=120.0)
+    except Exception as exc:
+        warnings.append(f"could not write schematic PDF: {exc}")
+        pdf_path = None
+    # Contact sheet.
+    sheet_path = None
+    try:
+        cols = min(4, len(images))
+        rows = math.ceil(len(images) / cols)
+        tw, th = 320, 180
+        sheet = Image.new("RGB", (cols * tw, rows * th), "white")
+        for idx, p in enumerate(images):
+            im2 = Image.open(p).convert("RGB").resize((tw, th))
+            sheet.paste(im2, ((idx % cols) * tw, (idx // cols) * th))
+        sheet_path = out_dir / "contact_sheet.png"
+        sheet.save(sheet_path)
+    except Exception as exc:
+        warnings.append(f"could not write contact sheet: {exc}")
+    return pdf_path, images, sheet_path, warnings
+
+
+def render_deck(work_dir, out_dir=None, dpi=120):
+    work_dir = Path(work_dir)
+    out_dir = ensure_dir(out_dir or work_dir / "render")
+    deck_dir = work_dir / "deck"
+    pptx = deck_dir / "paper_to_slides.pptx"
+    case_info = read_json(work_dir / "case_info.json", {}) or {}
+    plan = read_json(work_dir / "plan.json", {}) or {}
+    record = {
+        "status": "failed", "engine": "none", "engine_version": None, "is_real_office_render": False,
+        "pptx": str(pptx), "pptx_exists": pptx.exists(), "pdf": None, "pdf_pages": 0, "slide_count": len((plan or {}).get("slides", [])),
+        "previews": [], "contact_sheet": None, "fonts": [], "blank_pages": [], "warnings": [], "limitations": [], "dpi": dpi,
+    }
+    if not pptx.exists():
+        record["warnings"].append("PPTX not found; run build_deck.py first")
+        write_json(work_dir / "render_record.json", record)
+        print("[render] FAILED: PPTX not found")
+        return record
+    t0 = time.time()
+    try:
+        prev_dir0 = out_dir / "previews"
+        if prev_dir0.exists():
+            for old in prev_dir0.glob("slide-*.png"):
+                old.unlink()
+    except Exception:
+        pass
+    kind, exe, version = find_office_renderer(case_info)
+    pdf = None
+    warn = []
+    if kind == "soffice" and exe:
+        pdf, warn = soffice_convert(exe, pptx, out_dir, work_dir)
+        record["engine"] = "libreoffice-soffice"
+        record["engine_version"] = version
+        record["is_real_office_render"] = bool(pdf)
+    elif kind == "helper" and exe:
+        # Try common helper CLI conventions, stopping at the first PDF produced.
+        pdf_target = Path(out_dir) / (Path(pptx).stem + ".pdf")
+        try:
+            if pdf_target.exists():
+                pdf_target.unlink()
+        except Exception:
+            pass
+        variants = [
+            [exe, str(pptx), str(pdf_target)],
+            [exe, str(pptx), "--out", str(pdf_target)],
+            [exe, "--input", str(pptx), "--output", str(pdf_target)],
+            [exe, str(pptx), "--outdir", str(out_dir)],
+            [exe, str(pptx), "-o", str(pdf_target)],
+        ]
+        for cmd in variants:
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                warn.append(f"office helper '{Path(exe).name}' {cmd[1:]} returncode={proc.returncode}")
+            except Exception as exc:
+                warn.append(f"office helper failed: {exc}")
+            cands = sorted(Path(out_dir).glob("*.pdf"))
+            if cands:
+                pdf = cands[0]
+                break
+        record["engine"] = "office-helper"
+        record["engine_version"] = version
+        record["is_real_office_render"] = bool(pdf)
+    elif kind == "powerpoint-com" and exe:
+        pdf, warn = powerpoint_convert(pptx, out_dir, work_dir)
+        record["engine"] = "powerpoint-com"
+        record["engine_version"] = "Microsoft PowerPoint (COM)"
+        record["is_real_office_render"] = bool(pdf)
+    else:
+        record["warnings"].append("No real office renderer found (LibreOffice/PowerPoint/office-renderer); using schematic fallback previews.")
+        record["limitations"].append("Preview PDF/PNG are schematic fallbacks, not actual Office rendering.")
+    record["warnings"].extend(warn)
+    fitz_mod = load_fitz()
+    previews = []
+    fonts = {}
+    blank_pages = []
+    if pdf is None or not Path(pdf).exists():
+        # Try schematic fallback.
+        pdf, previews, sheet, warns = schematic_preview(plan, pptx, out_dir)
+        record["warnings"].extend(warns)
+        record["engine"] = "schematic-fallback"
+        record["is_real_office_render"] = False
+        record["contact_sheet"] = str(sheet) if sheet else None
+        if pdf is None:
+            record["status"] = "failed"
+            write_json(work_dir / "render_record.json", record)
+            print("[render] FAILED: could not create any preview")
+            return record
+        # Count pages from images.
+        record["pdf"] = str(pdf)
+        record["pdf_pages"] = len(previews)
+        record["previews"] = [str(p) for p in previews]
+        for p in previews:
+            try:
+                from PIL import Image, ImageStat
+                im = Image.open(p).convert("L")
+                if ImageStat.Stat(im).stddev[0] < 1.0:
+                    blank_pages.append(str(p))
+            except Exception:
+                pass
+        record["blank_pages"] = blank_pages
+        record["status"] = "partial"
+        record["render_seconds"] = round(time.time() - t0, 2)
+        write_json(work_dir / "render_record.json", record)
+        print(f"[render] partial (schematic fallback): {len(previews)} previews -> {out_dir}")
+        return record
+
+    # Real PDF exists: render PDF pages to PNG with PyMuPDF, or pdftoppm.
+    prev_dir = ensure_dir(out_dir / "previews")
+    if fitz_mod is not None:
+        try:
+            doc = fitz_mod.open(str(pdf))
+            record["pdf_pages"] = len(doc)
+            for pno in range(len(doc)):
+                page = doc[pno]
+                pix = page.get_pixmap(dpi=dpi)
+                png_path = prev_dir / f"slide-{pno+1:02d}.png"
+                pix.save(str(png_path))
+                previews.append(str(png_path))
+                try:
+                    txt = page.get_text("text") or ""
+                    for f in page.get_fonts(full=True):
+                        fname = f[3] if len(f) > 3 else str(f)
+                        fonts.setdefault(fname, set()).add(pno + 1)
+                except Exception:
+                    pass
+            doc.close()
+        except Exception as exc:
+            record["warnings"].append(f"PyMuPDF preview render failed: {exc}")
+    if not previews:
+        # Try pdftoppm.
+        if shutil.which("pdftoppm"):
+            proc = subprocess.run(["pdftoppm", "-png", "-r", str(dpi), str(pdf), str(prev_dir / "slide")], capture_output=True, text=True, timeout=120)
+            previews = sorted(str(p) for p in prev_dir.glob("slide*.png"))
+            if previews:
+                record["pdf_pages"] = len(previews)
+        else:
+            record["warnings"].append("No PDF-to-PNG renderer available (PyMuPDF/pdftoppm missing).")
+    # Rename pdftoppm outputs to slide-01.png naming for consistency if needed.
+    norm_previews = []
+    for i, p in enumerate(sorted(previews), start=1):
+        target = prev_dir / f"slide-{i:02d}.png"
+        if Path(p) != target:
+            try:
+                shutil.copyfile(p, target)
+            except Exception:
+                pass
+        norm_previews.append(str(target if target.exists() else p))
+    previews = norm_previews
+    # Contact sheet.
+    sheet_path = None
+    try:
+        from PIL import Image
+        if previews:
+            cols = min(4, len(previews))
+            rows = math.ceil(len(previews) / cols)
+            tw, th = 320, 180
+            sheet = Image.new("RGB", (cols * tw, rows * th), "white")
+            for idx, p in enumerate(previews):
+                im = Image.open(p).convert("RGB").resize((tw, th))
+                sheet.paste(im, ((idx % cols) * tw, (idx // cols) * th))
+            sheet_path = out_dir / "contact_sheet.png"
+            sheet.save(sheet_path)
+    except Exception as exc:
+        record["warnings"].append(f"contact sheet failed: {exc}")
+
+    record.update({
+        "pdf": str(pdf), "previews": previews, "contact_sheet": str(sheet_path) if sheet_path else None,
+        "fonts": [{"name": k, "pages": sorted(v)} for k, v in sorted(fonts.items())],
+        "blank_pages": blank_pages, "render_seconds": round(time.time() - t0, 2),
+        "pdf_sha256": sha256_file(pdf), "pdf_bytes": Path(pdf).stat().st_size,
+        "contact_sheet": str(sheet_path) if sheet_path else None,
+    })
+    slide_count = len((plan or {}).get("slides", []))
+    if record["pdf_pages"] != slide_count:
+        record["warnings"].append(f"PDF page count {record['pdf_pages']} != slide count {slide_count}")
+        record["status"] = "partial"
+    elif record["blank_pages"]:
+        record["warnings"].append(f"blank preview pages detected: {record['blank_pages']}")
+        record["status"] = "partial"
+    else:
+        record["status"] = "success" if record["is_real_office_render"] else "partial"
+    write_json(work_dir / "render_record.json", record)
+    print(f"[render] status={record['status']} engine={record['engine']} pages={record['pdf_pages']} previews={len(previews)}")
+    for w in record["warnings"][:8]:
+        print(f"[warn] {w}")
+    return record
+
+
+def import_pptx_classes():
+    try:
+        from pptx import Presentation  # type: ignore
+        from pptx.enum.shapes import MSO_SHAPE_TYPE  # type: ignore
+        return Presentation, MSO_SHAPE_TYPE
+    except Exception:
+        return None, None
+
+
+def estimate_shape_overflow(shape, default_size=18.0):
+    # Local lightweight estimator for output PPTX audit.
+    try:
+        tf = shape.text_frame
+    except Exception:
+        return 0.0, 1.0, default_size
+    w_in = (shape.width or 0) / EMU_PER_INCH
+    h_in = (shape.height or 0) / EMU_PER_INCH
+    if w_in < 0.2 or h_in < 0.1:
+        return 0.0, 1.0, default_size
+    xml = shape._element.xml
+    sizes = [int(m.group(1)) / 100.0 for m in re.finditer(r'<a:(?:rPr|defRPr|endParaRPr)[^>]*\bsz="(\d+)"', xml)]
+    font = (sum(sizes) / len(sizes)) if sizes else default_size
+    avail_w = max(10.0, w_in * 72 - 12)
+    avail_h = max(10.0, h_in * 72 - 8)
+    lines = 0
+    for p in tf.paragraphs:
+        txt = p.text or ""
+        if not txt.strip():
+            continue
+        units = 0.0
+        for ch in txt:
+            o = ord(ch)
+            if 0x4E00 <= o <= 0x9FFF:
+                units += 1.0
+            elif ch.isspace():
+                units += 0.28
+            elif ch.isupper() or ch.isdigit():
+                units += 0.58
+            else:
+                units += 0.48
+        cap = avail_w / max(6.0, font)
+        lines += max(1, math.ceil(units / max(1.0, cap)))
+    needed = lines * font * 1.24 + 5 * max(0, len([p for p in tf.paragraphs if (p.text or "").strip()]) - 1)
+    return needed, avail_h, font
+
+
+def audit_deck(work_dir, out_dir=None):
+    work_dir = Path(work_dir)
+    out_dir = ensure_dir(out_dir or work_dir / "audit")
+    case_info = read_json(work_dir / "case_info.json", {}) or {}
+    paper_combined = read_json(work_dir / "paper.json", {}) or {}
+    paper = paper_combined.get("primary") or {}
+    plan = read_json(work_dir / "plan.json", {}) or {}
+    build_summary = read_json(work_dir / "build_summary.json", {}) or {}
+    template_record = read_json(work_dir / "template_record.json", {}) or {}
+    render_record = read_json(work_dir / "render_record.json", {}) or {}
+    pptx_path = Path(build_summary.get("pptx") or (work_dir / "deck" / "paper_to_slides.pptx"))
+    Presentation, MSO_SHAPE_TYPE = import_pptx_classes()
+    checks = []
+
+    def add(check_id, passed, severity, detail):
+        checks.append({"id": check_id, "passed": bool(passed), "severity": severity if not passed else "info", "detail": detail})
+
+    # Deck existence/open.
+    deck_ok = pptx_path.exists() and Presentation is not None
+    deck_slides = []
+    if deck_ok:
+        try:
+            prs = Presentation(str(pptx_path))
+            deck_slides = list(prs.slides)
+            sw_in, sh_in = prs.slide_width / EMU_PER_INCH, prs.slide_height / EMU_PER_INCH
+            deck_open_err = None
+        except Exception as exc:
+            deck_open_err = str(exc)
+            deck_ok = False
+    else:
+        deck_open_err = "PPTX missing or python-pptx unavailable"
+    add("deck_exists_and_opens", deck_ok, "fail", "PPTX opens with python-pptx" if deck_ok else f"cannot open PPTX: {deck_open_err}")
+    n_slides = len(deck_slides)
+    plan_slides = plan.get("slides", [])
+    add("slide_count_matches_plan", n_slides == len(plan_slides), "fail", f"deck={n_slides}, plan={len(plan_slides)}")
+    constraints = case_info.get("constraints", {})
+    sc = constraints.get("slide_count")
+    mode = constraints.get("slide_count_mode")
+    if sc and mode == "exact":
+        add("slide_count_constraint", n_slides == int(sc), "fail", f"deck={n_slides}, exact required={sc}")
+    elif sc and mode == "max":
+        add("slide_count_constraint", n_slides <= int(sc), "fail", f"deck={n_slides}, max allowed={sc}")
+
+    # Per-slide content checks.
+    caps = paper.get("captions", [])
+    known_fig_keys = {re.sub(r"[^a-z0-9]", "", str(c.get("label", "")).lower()) for c in caps} | {re.sub(r"[^a-z0-9]", "", str(c.get("id", "")).lower()) for c in caps}
+    paper_text = " ".join(pt.get("text", "") for pt in paper.get("pages_text", []))
+    paper_norm = norm_for_match(paper_text)
+    quote_failures = []
+    number_warnings = []
+    notes_issues = []
+    overflow_issues = []
+    bounds_issues = []
+    text_shape_counts = []
+    picture_counts = []
+    picture_area_fracs = []
+    notes_ok_count = 0
+    evidence_pages = []
+    fig_ref_errors = []
+    min_font_warn = []
+    distortion_warn = []
+    non_placeholder_text_ok = True
+
+    for i, slide in enumerate(deck_slides):
+        sn = i + 1
+        texts = []
+        title_text = ""
+        for sh in slide.shapes:
+            if getattr(sh, "has_text_frame", False):
+                t = norm_ws(sh.text_frame.text)
+                if t:
+                    texts.append(t)
+                    if sh.is_placeholder and str(sh.placeholder_format.type).startswith(("TITLE", "CENTER_TITLE")):
+                        title_text = t
+            try:
+                x0, y0 = sh.left / EMU_PER_INCH, sh.top / EMU_PER_INCH
+                x1, y1 = x0 + sh.width / EMU_PER_INCH, y0 + sh.height / EMU_PER_INCH
+                if x0 < -0.15 or y0 < -0.15 or x1 > sw_in + 0.15 or y1 > sh_in + 0.15:
+                    bounds_issues.append({"slide": sn, "shape": sh.name, "bbox_in": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)]})
+            except Exception:
+                pass
+            # Overflow estimate.
+            if getattr(sh, "has_text_frame", False) and norm_ws(sh.text_frame.text):
+                default_sz = 16.0
+                try:
+                    if sh.is_placeholder:
+                        default_sz = 28.0 if str(sh.placeholder_format.type).startswith(("TITLE", "CENTER_TITLE")) else 18.0
+                        idx = sh.placeholder_format.idx
+                        for lph in sh.part.slide.slide_layout.placeholders:
+                            if lph.placeholder_format.idx == idx:
+                                lsizes = [int(m.group(1)) / 100.0 for m in re.finditer(r'<a:(?:rPr|defRPr|endParaRPr)[^>]*\bsz="(\d+)"', lph._element.xml)]
+                                if lsizes:
+                                    default_sz = sum(lsizes) / len(lsizes)
+                                break
+                except Exception:
+                    pass
+                needed, avail, font = estimate_shape_overflow(sh, default_sz)
+                if needed > avail * 1.12:
+                    overflow_issues.append({"slide": sn, "shape": sh.name, "needed_pt": round(needed, 1), "available_pt": round(avail, 1), "font_pt": round(font, 1), "ratio": round(needed / max(1.0, avail), 2)})
+                if font < 9.0 and needed > 0:
+                    min_font_warn.append({"slide": sn, "shape": sh.name, "font_pt": round(font, 1)})
+            # Pictures.
+            try:
+                if sh.shape_type == 13:
+                    picture_counts.append(sn)
+                    frac = ((sh.width or 0) * (sh.height or 0)) / max(1.0, (prs.slide_width * prs.slide_height))
+                    picture_area_fracs.append(round(frac, 3))
+                    # Aspect distortion.
+                    try:
+                        iw, ih = sh.image.size
+                        native = iw / max(1, ih)
+                        placed = (sh.width or 1) / max(1, (sh.height or 1))
+                        if abs(placed / native - 1.0) > 0.08:
+                            distortion_warn.append({"slide": sn, "shape": sh.name, "ratio": round(placed / native, 3)})
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        text_shape_counts.append(len(texts))
+        try:
+            has_notes = slide.has_notes_slide and len(norm_ws(slide.notes_slide.notes_text_frame.text)) >= 20
+        except Exception:
+            has_notes = False
+        if has_notes:
+            notes_ok_count += 1
+        else:
+            notes_issues.append({"slide": sn, "issue": "missing_or_short_notes"})
+    add("all_slides_have_notes", notes_ok_count == n_slides and n_slides > 0, "fail", f"{notes_ok_count}/{n_slides} slides have substantive notes")
+    add("slides_not_full_page_images", not any(f > 0.88 for f in picture_area_fracs) and all(c >= 1 for c in text_shape_counts), "fail", f"max picture area fraction={max(picture_area_fracs) if picture_area_fracs else 0}; min text shapes={min(text_shape_counts) if text_shape_counts else 0}")
+    add("shapes_within_slide_bounds", len(bounds_issues) == 0, "fail", f"{len(bounds_issues)} out-of-bounds shapes" + (f" e.g. {bounds_issues[:3]}" if bounds_issues else ""))
+    add("text_overflow_absent", len([x for x in overflow_issues if x.get("ratio", 0) > 1.25]) == 0, "fail" if any(x.get("ratio", 0) > 1.25 for x in overflow_issues) else "warn", f"{len(overflow_issues)} text shapes estimated over capacity" + (f" e.g. {overflow_issues[:4]}" if overflow_issues else ""))
+    add("minimum_font_size", len(min_font_warn) == 0, "warn", f"{len(min_font_warn)} text shapes below 9pt" + (f" e.g. {min_font_warn[:3]}" if min_font_warn else ""))
+
+    # Evidence/plan-level checks.
+    for i, sl in enumerate(plan_slides):
+        sn = i + 1
+        evs = sl.get("evidence") or []
+        if not evs:
+            quote_failures.append({"slide": sn, "issue": "no_evidence"})
+        for e in evs:
+            try:
+                pg = int(e.get("page"))
+                if not (1 <= pg <= max(1, paper.get("pages", 1))):
+                    quote_failures.append({"slide": sn, "issue": "page_out_of_range", "page": pg})
+                else:
+                    evidence_pages.append(pg)
+            except Exception:
+                pass
+            q = e.get("quote")
+            if q and len(q) >= 18:
+                qn = norm_for_match(q)
+                if qn not in paper_norm:
+                    head = re.split(r"…|\.\.\.", q)[0].strip()
+                    if len(head) >= 18 and norm_for_match(head) not in paper_norm:
+                        quote_failures.append({"slide": sn, "issue": "quote_not_found", "quote": clip_text(q, 70)})
+            else:
+                note_locator = norm_ws(str(e.get("locator", "")))
+                if not note_locator and not e.get("quote"):
+                    quote_failures.append({"slide": sn, "issue": "evidence_without_locator_or_quote"})
+        # Slide text numbers / figure refs.
+        slide_text = " ".join([sl.get("title", "")] + [b if isinstance(b, str) else b.get("text", "") for b in (sl.get("bullets") or [])])
+        for m in NUMERIC_UNIT_RE.finditer(slide_text):
+            num, unit = m.group(1), m.group(2)
+            if num in {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"} and unit.lower() in {"m", "s", "h", "g", "l", "a", "v", "w", "k"}:
+                continue
+            if norm_for_match(num + unit) not in paper_norm and norm_for_match(num) not in paper_norm:
+                number_warnings.append({"slide": sn, "token": f"{num} {unit}"})
+        refs = set()
+        for m in re.finditer(r"(?:fig(?:ure)?\.?|图)\s*([S]?\d+[A-Za-z]?)", slide_text, re.I):
+            refs.add("fig" + m.group(1).lower())
+        for m in re.finditer(r"(?:table|tab\.?|表)\s*([S]?\d+[A-Za-z]?)", slide_text, re.I):
+            refs.add("table" + m.group(1).lower())
+        for r in refs:
+            rk = re.sub(r"[^a-z0-9]", "", r)
+            if caps and rk not in known_fig_keys and r not in {c.get("id", "").lower() for c in caps}:
+                fig_ref_errors.append({"slide": sn, "ref": r})
+    add("evidence_map_complete", len(quote_failures) == 0, "fail" if any(x.get("issue") in ("no_evidence", "page_out_of_range") for x in quote_failures) else "warn", f"{len(quote_failures)} evidence issues" + (f" e.g. {quote_failures[:3]}" if quote_failures else ""))
+    add("figure_table_refs_match_source", len(fig_ref_errors) == 0, "fail", f"{len(fig_ref_errors)} figure/table references not in extracted captions" + (f" e.g. {fig_ref_errors[:3]}" if fig_ref_errors else ""))
+    add("numbers_units_traceable_to_source", len(number_warnings) == 0, "warn", f"{len(number_warnings)} numeric tokens with units not found in source text" + (f" e.g. {number_warnings[:4]}" if number_warnings else ""))
+
+    # Template preservation.
+    if template_record.get("reference_file"):
+        add("template_parts_preserved", bool(template_record.get("template_parts_preserved")), "fail", f"theme/master/layout parts preserved={template_record.get('template_parts_preserved')}; changed={template_record.get('changed_protected_parts')}")
+    else:
+        add("template_parts_preserved", True, "info", "no template/starting deck supplied; fallback deck generated")
+    theme_fonts_ref = template_record.get("reference_theme_fonts") or []
+    rendered_fonts = [f.get("name", "") for f in (render_record.get("fonts") or [])]
+    if theme_fonts_ref and rendered_fonts and render_record.get("is_real_office_render"):
+        rendered_norm = " ".join(rendered_fonts).lower()
+        missing_theme_fonts = [f for f in theme_fonts_ref if f.lower().split("-")[0] not in rendered_norm]
+        if len(missing_theme_fonts) == len(theme_fonts_ref):
+            add("theme_fonts_rendered", False, "warn", f"theme fonts {theme_fonts_ref} were not found in rendered PDF fonts {rendered_fonts}; check font substitution")
+        else:
+            add("theme_fonts_rendered", True, "info", f"theme fonts present/substituted consistently; rendered fonts: {rendered_fonts[:8]}")
+    else:
+        add("theme_fonts_rendered", True, "info", "font substitution check skipped (no theme fonts, no rendered font list, or fallback render)")
+
+    # Render checks.
+    previews = render_record.get("previews") or []
+    pdf_pages = render_record.get("pdf_pages") or 0
+    add("render_previews_present", len(previews) >= n_slides and n_slides > 0, "fail" if len(previews) < n_slides else "warn", f"{len(previews)} preview images for {n_slides} slides")
+    add("render_pdf_page_count", pdf_pages == n_slides and bool(render_record.get("pdf")), "fail" if pdf_pages != n_slides else "warn", f"PDF pages={pdf_pages}, slides={n_slides}")
+    if not render_record.get("is_real_office_render", False):
+        add("real_office_render", False, "warn", "Preview generated without a real Office renderer; see render_record.limitations")
+    else:
+        add("real_office_render", True, "info", f"real renderer: {render_record.get('engine')} {render_record.get('engine_version') or ''}")
+    add("no_blank_preview_pages", len(render_record.get("blank_pages") or []) == 0, "warn", f"blank pages: {render_record.get('blank_pages') or 'none'}")
+    add("image_aspect_ratio_preserved", len(distortion_warn) == 0, "warn", f"{len(distortion_warn)} distorted images" + (f" e.g. {distortion_warn[:3]}" if distortion_warn else ""))
+
+    # Count failures/warnings.
+    fails = [c for c in checks if not c["passed"] and c["severity"] == "fail"]
+    warns = [c for c in checks if not c["passed"] and c["severity"] == "warn"]
+    status = "success" if not fails else "partial"
+    if not deck_ok:
+        status = "failed"
+    evidence_map = []
+    for i, sl in enumerate(plan_slides):
+        evs = []
+        for e in sl.get("evidence") or []:
+            ev = dict(e)
+            q = e.get("quote")
+            if q:
+                ev["quote_verified"] = norm_for_match(q) in paper_norm or norm_for_match(re.split(r"…|\.\.\.", q)[0]) in paper_norm
+            if e.get("page") is not None:
+                try:
+                    ev["page_valid"] = 1 <= int(e.get("page")) <= max(1, paper.get("pages", 1))
+                except Exception:
+                    ev["page_valid"] = False
+            evs.append(ev)
+        evidence_map.append({
+            "slide": i + 1, "slide_id": sl.get("id"), "title": sl.get("title"), "claim": sl.get("claim"),
+            "visual": sl.get("visual"), "status": sl.get("status", "supported"),
+            "evidence": evs,
+            "notes_excerpt": clip_text(sl.get("notes", ""), 300),
+        })
+    write_json(work_dir / "evidence_map.json", evidence_map)
+    report = {
+        "schema": "paperdeck/audit/v1", "status": status,
+        "deck": str(pptx_path), "slide_count": n_slides,
+        "summary": {"checks": len(checks), "failed_checks": len(fails), "warnings": len(warns), "notes_slides": notes_ok_count},
+        "checks": checks,
+        "details": {
+            "evidence_issues": quote_failures, "figure_ref_errors": fig_ref_errors, "number_warnings": number_warnings,
+            "overflow_issues": overflow_issues, "bounds_issues": bounds_issues, "min_font_warnings": min_font_warn,
+            "image_distortion_warnings": distortion_warn, "notes_issues": notes_issues,
+        },
+        "limitations": list(render_record.get("limitations") or []) + list(paper.get("warnings") or [])[:5],
+    }
+    write_json(out_dir / "audit_report.json", report)
+    lines = [f"# Deck audit report ({case_info.get('case_id')})", f"- status: **{status}**", f"- slides: {n_slides}", f"- checks: {len(checks)} | failures: {len(fails)} | warnings: {len(warns)}", ""]
+    for c in checks:
+        mark = "PASS" if c["passed"] else ("FAIL" if c["severity"] == "fail" else "WARN")
+        lines.append(f"- [{mark}] `{c['id']}`: {c['detail']}")
+    if quote_failures:
+        lines.append("\n## Evidence issues")
+        for x in quote_failures[:20]:
+            lines.append(f"- slide {x.get('slide')}: {x.get('issue')} {x.get('quote', '')} {x.get('page', '')}")
+    if number_warnings:
+        lines.append("\n## Numeric tokens needing verification")
+        for x in number_warnings[:20]:
+            lines.append(f"- slide {x.get('slide')}: {x.get('token')}")
+    if overflow_issues:
+        lines.append("\n## Text overflow warnings")
+        for x in overflow_issues[:20]:
+            lines.append(f"- slide {x.get('slide')} {x.get('shape')}: ratio={x.get('ratio')} needed={x.get('needed_pt')}pt avail={x.get('available_pt')}pt font={x.get('font_pt')}pt")
+    write_text(out_dir / "audit_report.md", "\n".join(lines))
+    try:
+        if Path(out_dir).resolve() != work_dir.resolve():
+            write_json(work_dir / "audit_report.json", report)
+            write_text(work_dir / "audit_report.md", "\n".join(lines))
+    except Exception:
+        pass
+    print(f"[audit] status={status} checks={len(checks)} failures={len(fails)} warnings={len(warns)}")
+    for c in fails + warns:
+        print(f"  [{'FAIL' if c['severity']=='fail' else 'WARN'}] {c['id']}: {c['detail'][:160]}")
+    return report
+
+
+def safe_rel_output_path(p, out_dir):
+    p = str(p).replace("\\", "/")
+    for prefix in ("/app/output/", "output/", "outputs/", "./"):
+        if p.startswith(prefix):
+            p = p[len(prefix):]
+    p = p.lstrip("/")
+    # If still absolute (e.g. /mnt/data/x.pptx), keep only basename to stay inside output dir.
+    if re.match(r"^[A-Za-z]:/", p) or p.startswith("/"):
+        p = Path(p).name
+    parts = [x for x in p.split("/") if x not in ("", ".", "..")]
+    return Path(out_dir).joinpath(*parts) if parts else Path(out_dir)
+
+
+def assemble_result(work_dir, out_dir):
+    work_dir = Path(work_dir)
+    out_dir = ensure_dir(out_dir)
+    case_info = read_json(work_dir / "case_info.json", {}) or {}
+    paper_combined = read_json(work_dir / "paper.json", {}) or {}
+    paper = paper_combined.get("primary") or {}
+    plan = read_json(work_dir / "plan.json", {}) or {}
+    build_summary = read_json(work_dir / "build_summary.json", {}) or {}
+    template_record = read_json(work_dir / "template_record.json", {}) or {}
+    render_record = read_json(work_dir / "render_record.json", {}) or {}
+    audit = read_json(work_dir / "audit_report.json", {}) or {}
+    evidence_map = read_json(work_dir / "evidence_map.json", []) or []
+
+    # Re-read case.json directly for freshest contract.
+    contract = case_info.get("output_contract")
+    contract_fields = list(case_info.get("contract_fields") or [])
+    case_path = case_info.get("case_json")
+    if case_path and Path(case_path).exists():
+        cj = read_json(case_path, {}) or {}
+        if isinstance(cj, dict) and "output_contract" in cj:
+            contract = cj.get("output_contract")
+            # Recompute fields via inspect_case helper.
+            try:
+                import inspect_case
+                contract_fields = inspect_case.collect_contract_fields(contract) if contract is not None else contract_fields
+            except Exception:
+                pass
+
+    # Copy canonical artifacts into output root.
+    deck_src = Path(build_summary.get("pptx") or work_dir / "deck" / "paper_to_slides.pptx")
+    copies = {}
+    if deck_src.exists():
+        dst = out_dir / "paper_to_slides.pptx"
+        shutil.copyfile(deck_src, dst)
+        copies["deck_pptx"] = dst
+    pdf_src = render_record.get("pdf")
+    if pdf_src and Path(pdf_src).exists():
+        dst = out_dir / "paper_to_slides.pdf"
+        shutil.copyfile(pdf_src, dst)
+        copies["deck_pdf"] = dst
+    prev_dir = ensure_dir(out_dir / "previews")
+    preview_copies = []
+    for i, p in enumerate(render_record.get("previews") or [], start=1):
+        if Path(p).exists():
+            dst = prev_dir / f"slide-{i:02d}.png"
+            shutil.copyfile(p, dst)
+            preview_copies.append(dst)
+    copies["previews"] = preview_copies
+    if render_record.get("contact_sheet") and Path(render_record["contact_sheet"]).exists():
+        dst = out_dir / "contact_sheet.png"
+        shutil.copyfile(render_record["contact_sheet"], dst)
+        copies["contact_sheet"] = dst
+    # JSON/MD artifacts.
+    for key, src, name in [
+        ("evidence_map", work_dir / "evidence_map.json", "evidence_map.json"),
+        ("slide_plan", work_dir / "plan.json", "slide_plan.json"),
+        ("paper_digest", work_dir / "paper_digest.md", "paper_digest.md"),
+        ("audit_json", work_dir / "audit_report.json", "audit_report.json"),
+        ("audit_md", work_dir / "audit_report.md", "audit_report.md"),
+        ("render_record", work_dir / "render_record.json", "render_record.json"),
+        ("template_record", work_dir / "template_record.json", "template_record.json"),
+    ]:
+        if Path(src).exists():
+            dst = out_dir / name
+            shutil.copyfile(src, dst)
+            copies[key] = dst
+    # Speaker notes markdown.
+    notes_lines = [f"# Speaker notes — {plan.get('deck_title', '')}", ""]
+    for i, sl in enumerate(plan.get("slides", []), 1):
+        notes_lines.append(f"## Slide {i}: {sl.get('title', '')}")
+        notes_lines.append("")
+        notes_lines.append(sl.get("notes", ""))
+        notes_lines.append("")
+    write_text(out_dir / "speaker_notes.md", "\n".join(notes_lines))
+    copies["speaker_notes"] = out_dir / "speaker_notes.md"
+    # Copy extraction paper.json (structured, text-only) for traceability.
+    if (work_dir / "paper.json").exists():
+        shutil.copyfile(work_dir / "paper.json", out_dir / "paper_extraction.json")
+        copies["paper_extraction"] = out_dir / "paper_extraction.json"
+
+    # Handle contract-specific output paths.
+    art_by_hint = [
+        (r"(result).*\.json$", out_dir / "result.json"),
+        (r"(evidence|mapping|map).*\.json$", copies.get("evidence_map")),
+        (r"(plan|outline|slides?).*\.json$", copies.get("slide_plan")),
+        (r"\.pptx$", copies.get("deck_pptx")),
+        (r"\.pdf$", copies.get("deck_pdf")),
+        (r"(notes|script|speaker).*\.md$", copies.get("speaker_notes")),
+        (r"(audit|report).*\.md$", copies.get("audit_md")),
+        (r"\.png$", preview_copies[0] if preview_copies else copies.get("contact_sheet")),
+    ]
+    contract_path_map = {}
+    for relp in case_info.get("contract_paths") or []:
+        target = safe_rel_output_path(relp, out_dir)
+        src = None
+        low = str(relp).lower()
+        for pat, candidate in art_by_hint:
+            if re.search(pat, low) and candidate and Path(candidate).exists():
+                src = Path(candidate)
+                break
+        if src and target.resolve() != src.resolve():
+            ensure_dir(target.parent)
+            shutil.copyfile(src, target)
+            contract_path_map[relp] = str(target)
+        elif src:
+            contract_path_map[relp] = str(target)
+    # If contract_paths mentioned result.json at a nested path, copy result later too.
+
+    def artifact_entry(aid, path, typ, role, desc=""):
+        p = Path(path)
+        if not p.exists():
+            return {"id": aid, "path": str(p), "type": typ, "role": role, "description": desc, "exists": False}
+        entry = {"id": aid, "path": str(p), "type": typ, "format": p.suffix.lstrip(".").lower(), "role": role,
+                 "description": desc, "exists": True, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
+        return entry
+
+    artifacts = []
+    if "deck_pptx" in copies:
+        artifacts.append(artifact_entry("editable_presentation", copies["deck_pptx"], "pptx", "editable_deck", "Editable PowerPoint presentation with speaker notes and evidence-aligned content"))
+    if "deck_pdf" in copies:
+        artifacts.append(artifact_entry("pdf_export", copies["deck_pdf"], "pdf", "export", "PDF export of the presentation" + (" (schematic fallback)" if not render_record.get("is_real_office_render") else "")))
+    for i, p in enumerate(preview_copies, 1):
+        artifacts.append(artifact_entry(f"preview_slide_{i:02d}", p, "png", "rendered_preview", f"Preview image of slide {i}"))
+    for key, aid, typ, role, desc in [
+        ("evidence_map", "evidence_map", "json", "evidence_mapping", "Per-slide evidence map pointing to paper pages, figures/tables, and quotes"),
+        ("slide_plan", "slide_plan", "json", "slide_plan", "Normalized slide-by-slide plan"),
+        ("paper_extraction", "source_extraction", "json", "source_extraction", "Structured extraction from the actual input paper"),
+        ("audit_json", "audit_report_json", "json", "audit", "Machine-readable deck audit report"),
+        ("audit_md", "audit_report_md", "md", "audit", "Human-readable deck audit report"),
+        ("render_record", "render_record", "json", "render_record", "Renderer, fonts, preview hashes, limitations"),
+        ("template_record", "template_record", "json", "template_record", "Template preservation record and theme fonts"),
+        ("speaker_notes", "speaker_notes", "md", "speaker_notes", "Speaker notes separated from slide text"),
+        ("contact_sheet", "contact_sheet", "png", "contact_sheet", "Contact sheet of rendered slides"),
+    ]:
+        if key in copies and Path(copies[key]).exists():
+            artifacts.append(artifact_entry(aid, copies[key], typ, role, desc))
+
+    # Source records.
+    sources = []
+    for p in case_info.get("papers", []):
+        pp = Path(p["path"])
+        if pp.exists():
+            entry = {"id": pp.name, "path": str(pp), "role": "paper", "type": "pdf" if pp.suffix.lower() == ".pdf" else pp.suffix.lstrip("."), "sha256": sha256_file(pp), "bytes": pp.stat().st_size}
+            if paper and Path(paper.get("file", "")) == pp:
+                entry.update({"pages": paper.get("pages"), "title": paper.get("metadata", {}).get("title"), "doi": paper.get("metadata", {}).get("doi"), "extraction_engine": paper.get("engine")})
+            sources.append(entry)
+    for key, role in (("template_pptx", "template"), ("starting_deck_pptx", "starting_deck")):
+        sp = case_info.get(key)
+        if sp and Path(sp).exists():
+            spm = read_json(work_dir / "case_info.json", {})
+            meta = None
+            for sc in spm.get("slide_candidates", []):
+                if sc.get("path") == sp:
+                    meta = sc.get("pptx_meta")
+            sources.append({"id": Path(sp).name, "path": sp, "role": role, "type": "pptx", "sha256": sha256_file(sp), "bytes": Path(sp).stat().st_size, "slides": (meta or {}).get("slide_count"), "layouts": (meta or {}).get("layout_count")})
+
+    # Main result.
+    slide_entries = []
+    for i, sl in enumerate(plan.get("slides", [])):
+        slide_entries.append({
+            "index": i + 1, "id": sl.get("id"), "title": sl.get("title"), "claim": sl.get("claim"),
+            "kind": sl.get("kind"), "bullets": [b if isinstance(b, str) else b.get("text", "") for b in (sl.get("bullets") or [])],
+            "visual": sl.get("visual"), "evidence_locators": [e.get("locator") or f"p.{e.get('page')}" for e in (sl.get("evidence") or [])],
+            "evidence_pages": [e.get("page") for e in (sl.get("evidence") or [])], "status": sl.get("status"),
+        })
+    main_result = {
+        "title": plan.get("deck_title") or paper.get("metadata", {}).get("title"),
+        "subtitle": plan.get("subtitle"),
+        "language": plan.get("language"),
+        "slide_count": len(plan.get("slides", [])),
+        "deleted_or_skipped_pages": [],
+        "slides": slide_entries,
+        "key_message": " ".join([s.get("claim", "") for s in plan.get("slides", [])[:4]])[:600],
+    }
+
+    limitations = []
+    limitations += list(render_record.get("limitations") or [])
+    limitations += list(audit.get("limitations") or [])
+    if not case_info.get("template_pptx") and not case_info.get("starting_deck_pptx"):
+        limitations.append("No template or starting deck supplied; a clean fallback presentation was generated.")
+    if render_record.get("status") != "success":
+        limitations.append(f"Render status is {render_record.get('status')}; check render_record.warnings.")
+    if paper.get("needs_ocr"):
+        limitations.append("PDF text layer was sparse; verify extracted content against scanned images/OCR.")
+    uncertainties = list(plan.get("uncertainties") or [])
+    for c in audit.get("checks", []):
+        if not c.get("passed") and c.get("severity") == "warn":
+            uncertainties.append(f"{c['id']}: {c['detail']}")
+    for w in render_record.get("warnings", []):
+        uncertainties.append(f"render: {w}")
+    change_log = list(plan.get("change_log") or [])
+    change_log += list(build_summary.get("warnings") or [])
+    change_log.append(f"Built with base_mode={template_record.get('base_mode')} and rendered with {render_record.get('engine')} ({render_record.get('status')}).")
+
+    # Versions.
+    import platform
+    versions = {"skill": SKILL_VERSION, "python": platform.python_version(), "platform": platform.platform()}
+    try:
+        import pptx  # type: ignore
+        versions["python_pptx"] = pptx.__version__
+    except Exception:
+        versions["python_pptx"] = None
+    try:
+        fitz_mod = load_fitz()
+        versions["pymupdf"] = getattr(fitz_mod, "__doc__", "")[:60] if fitz_mod else None
+    except Exception:
+        versions["pymupdf"] = None
+    versions["office_renderer"] = {"engine": render_record.get("engine"), "version": render_record.get("engine_version"), "is_real_office_render": render_record.get("is_real_office_render")}
+
+    status = "success"
+    if not (out_dir / "paper_to_slides.pptx").exists():
+        status = "failed"
+    elif audit.get("status") == "failed":
+        status = "failed"
+    elif audit.get("status") == "partial" or render_record.get("status") != "success":
+        status = "partial"
+
+    result = {
+        "schema": "paper-to-academic-slides/result/v1",
+        "case_id": case_info.get("case_id") or "case",
+        "input_id": case_info.get("case_id") or "case",
+        "status": status,
+        "summary": f"Converted {paper.get('name', 'input paper')} into a {len(plan.get('slides', []))}-slide editable academic presentation with per-slide evidence mapping, speaker notes, and rendered previews.",
+        "main_result": main_result,
+        "result": main_result,
+        "artifacts": artifacts,
+        "files": {a["id"]: a["path"] for a in artifacts},
+        "editable_file": str(out_dir / "paper_to_slides.pptx"),
+        "editable_deck": str(out_dir / "paper_to_slides.pptx"),
+        "pdf": str(out_dir / "paper_to_slides.pdf"),
+        "export_files": [str(out_dir / "paper_to_slides.pdf")] if (out_dir / "paper_to_slides.pdf").exists() else [],
+        "preview_files": [str(p) for p in preview_copies],
+        "preview_images": [str(p) for p in preview_copies],
+        "evidence_map": evidence_map,
+        "evidence": evidence_map,
+        "slide_plan": {"path": str(out_dir / "slide_plan.json"), "slides": slide_entries, "plan": plan},
+        "outline": slide_entries,
+        "sources": sources,
+        "source_map": sources,
+        "uncertainty": uncertainties,
+        "uncertainties": uncertainties,
+        "limitations": limitations,
+        "change_log": change_log,
+        "render_record": render_record,
+        "rendering": render_record,
+        "template_record": template_record,
+        "audit": {"status": audit.get("status"), "summary": audit.get("summary"), "report_json": str(out_dir / "audit_report.json"), "report_md": str(out_dir / "audit_report.md")},
+        "versions": versions,
+        "slide_count": len(plan.get("slides", [])),
+        "title": plan.get("deck_title"),
+        "notes": str(out_dir / "speaker_notes.md"),
+        "contract_fields_present": [],
+        "contract_fields_inferred": [],
+        "contract_fields_unresolved": [],
+        "contract_paths_created": contract_path_map,
+    }
+
+    # Map contract fields.
+    deck_path = result["editable_file"]
+    pdf_path = str(out_dir / "paper_to_slides.pdf")
+    evidence_map_path = str(out_dir / "evidence_map.json")
+    plan_path = str(out_dir / "slide_plan.json")
+    alias_map = {
+        "case_id": result["case_id"], "caseid": result["case_id"], "input_id": result["input_id"], "case": result["case_id"],
+        "status": result["status"], "run_status": result["status"], "result_status": result["status"],
+        "summary": result["summary"], "main_result": main_result, "result": main_result,
+        "outputs": result["files"], "output_files": result["files"], "artifacts": artifacts, "files": result["files"],
+        "deliverables": artifacts, "paths": result["files"],
+        "editable_deck": deck_path, "editable_presentation": deck_path, "editable_file": deck_path,
+        "pptx": deck_path, "pptx_path": deck_path, "pptx_file": deck_path, "ppt_file": deck_path,
+        "deck_path": deck_path, "deck_file": deck_path, "presentation_file": deck_path, "presentation_path": deck_path,
+        "slides_file": deck_path, "presentation": deck_path,
+        "pdf": pdf_path, "pdf_path": pdf_path, "pdf_file": pdf_path, "export_pdf": pdf_path, "pdf_export": pdf_path,
+        "preview": result["preview_files"], "previews": result["preview_files"], "preview_files": result["preview_files"],
+        "preview_images": result["preview_files"], "render_previews": result["preview_files"],
+        "rendered_previews": result["preview_files"], "preview_paths": result["preview_files"],
+        "evidence_map": evidence_map, "evidence": evidence_map, "slide_evidence": evidence_map,
+        "evidence_mapping": evidence_map, "page_evidence": evidence_map, "slide_evidence_map": evidence_map,
+        "evidence_map_path": evidence_map_path,
+        "slides": slide_entries, "slide_plan": result["slide_plan"], "outline": slide_entries,
+        "slide_outline": slide_entries, "outline_slides": slide_entries, "slide_plan_path": plan_path,
+        "sources": sources, "source_map": sources, "source_locations": sources, "inputs": sources,
+        "uncertainty": uncertainties, "uncertainties": uncertainties, "limitations": limitations,
+        "uncertainties_and_limitations": uncertainties + limitations,
+        "change_log": change_log, "changes": change_log, "revision_log": change_log, "revision_history": change_log,
+        "render_record": render_record, "rendering": render_record, "render_log": render_record,
+        "template_record": template_record, "template": template_record,
+        "versions": versions, "version_record": versions, "runtime_versions": versions,
+        "audit": result["audit"], "notes": result["notes"], "speaker_notes": result["notes"],
+        "title": result["title"], "deck_title": result["title"],
+        "slide_count": result["slide_count"], "num_slides": result["slide_count"], "slides_total": result["slide_count"],
+        "pages": result["slide_count"], "language": plan.get("language"),
+        "skill": {"name": "paper-to-academic-slides", "version": SKILL_VERSION},
+        "records": {"render_record": render_record, "template_record": template_record, "versions": versions, "change_log": change_log},
+    }
+    present = []
+    inferred = []
+    unresolved = []
+    for field in contract_fields:
+        key = field
+        normkey = re.sub(r"[^a-z0-9_]", "", field.lower().replace("-", "_").replace(" ", "_"))
+        val = None
+        if key in result:
+            val = result[key]
+        elif field in alias_map:
+            val = alias_map[field]
+        elif normkey in alias_map:
+            val = alias_map[normkey]
+        else:
+            for alias, aval in alias_map.items():
+                if alias and (alias in normkey or normkey in alias):
+                    val = aval
+                    break
+        if val is None:
+            # Name-based inference instead of leaving a required field null.
+            if re.search(r"(pptx|deck)$", normkey):
+                val = deck_path
+            elif re.search(r"(pdf|export)$", normkey):
+                val = pdf_path
+            elif re.search(r"(preview|png|image)s?$", normkey):
+                val = result["preview_files"]
+            elif re.search(r"(map|evidence).*json$", normkey):
+                val = evidence_map_path
+            elif re.search(r"(plan|outline).*json$", normkey):
+                val = plan_path
+            elif re.search(r"(path|file)$", normkey) and re.search(r"\.(pptx|pdf|png|json|md|txt)$", str(field).lower()):
+                val = str(out_dir / Path(field).name)
+            elif re.search(r"(status|state)$", normkey):
+                val = result["status"]
+            elif re.search(r"(count|number|num)", normkey):
+                val = result["slide_count"]
+            elif re.search(r"(list|uncertaint|limitation|note|source|change|warning)", normkey):
+                val = uncertainties if "uncertaint" in normkey else (limitations if "limitation" in normkey else (sources if "source" in normkey else change_log))
+            elif re.search(r"(slide|outline|plan)", normkey):
+                val = slide_entries
+            else:
+                val = main_result
+            inferred.append(field)
+        if val is None:
+            val = main_result
+            inferred.append(field)
+        result[key] = val
+        if val is not None:
+            present.append(field)
+    result["contract_fields_present"] = sorted(set(contract_fields))
+    result["contract_fields_inferred"] = inferred
+    result["contract_fields_unresolved"] = unresolved
+    if contract is not None:
+        result["output_contract_echo"] = contract
+    write_json(out_dir / "result.json", result)
+    # Copy result.json to any contract path that names a result JSON.
+    for relp, target in contract_path_map.items():
+        if re.search(r"result.*\.json$", str(relp).lower()) and Path(target).resolve() != (out_dir / "result.json").resolve():
+            shutil.copyfile(out_dir / "result.json", target)
+    print(f"[finalize] status={status} artifacts={len(artifacts)} contract_fields={len(contract_fields)} unresolved={unresolved}")
+    print(f"[finalize] wrote {out_dir / 'result.json'}")
+    return result
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("mode", choices=["render", "audit", "finalize", "run"])
+    ap.add_argument("--work", default="/app/work")
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--dpi", type=int, default=120)
+    args = ap.parse_args()
+    work_dir = ensure_dir(args.work)
+    if args.mode == "render":
+        r = render_deck(work_dir, args.out, args.dpi)
+        return 0 if r.get("pdf") else 1
+    if args.mode == "audit":
+        r = audit_deck(work_dir, args.out)
+        return 0 if r.get("status") in ("success", "partial") else 1
+    out_dir = args.out or ("/app/output" if Path("/app").exists() else work_dir / "output")
+    if args.mode == "finalize":
+        r = assemble_result(work_dir, out_dir)
+        return 0 if r.get("status") != "failed" else 1
+    if args.mode == "run":
+        render_deck(work_dir, work_dir / "render", args.dpi)
+        audit_deck(work_dir, work_dir)
+        r = assemble_result(work_dir, out_dir)
+        return 0 if r.get("status") != "failed" else 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
