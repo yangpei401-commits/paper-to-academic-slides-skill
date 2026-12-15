@@ -189,19 +189,24 @@ theme fonts or theme colors.
 
 `render_and_audit.py render` converts the PPTX to PDF and slide PNGs plus a contact
 sheet. It checks, in order: `PAPERDECK_SKILL_DIR`/env overrides, `soffice`/`libreoffice`,
-common install paths, `unoconv`/`pptx2pdf`/`office-renderer` helper conventions, and
+common install paths, `unoconv`/`pptx2pdf`/`office-renderer` helper conventions
+(including common `--input/--output`, `-o`, `render`, `convert` argument forms), and
 PowerPoint COM on Windows only if `PAPERDECK_ENABLE_POWERPOINT=1`. If no real Office
 renderer is available it writes a clearly labeled schematic fallback preview (PIL)
 and records `is_real_office_render: false` with a limitation; the audit then emits a
 warning and `finalize` sets `status: "partial"` rather than claiming a real render.
+PDF-to-PNG fallback uses PyMuPDF, `pdftoppm`, or `pdf-render-tool`; font discovery
+uses `font-discovery` or `fc-list` and records available fonts and helper commands.
 
-`render_and_audit.py audit` runs 18 checks and writes `audit_report.json/.md`:
+`render_and_audit.py audit` runs 24 checks and writes `audit_report.json/.md`:
 deck opens; slide count vs plan/constraint; speaker notes present and non-trivial;
-no full-slide image flattening; shapes within slide bounds; estimated text overflow;
-minimum font size; evidence map completeness; figure/table references resolvable;
-numbers with units traceable to source; template parts preserved; preview files;
-PDF page count; real Office render; blank slides; theme fonts rendered; image aspect
-ratio. The audit result is `success` only when there are zero `fail` checks.
+notes not merely repeating slide text; no full-slide image flattening; shapes within
+slide bounds; estimated text overflow; minimum font size; text shapes not overlapping;
+evidence map completeness; figure/table references resolvable; numbers with units
+traceable to source; template parts preserved; footer/page-number consistency; table
+structure; theme fonts rendered/available; preview files; PDF page count; real Office
+render; blank slides; image aspect ratio; rendered PDF text matching planned titles.
+The audit result is `success` only when there are zero `fail` checks.
 
 After auditing, read `$WORK/audit_report.md` and `$WORK/plan_issues.json`:
 
@@ -226,12 +231,15 @@ few iterations. Keep `change_log` entries for every substantive edit.
 explicit output paths (for example `deliverables/deck.pptx`), mirrors the matching
 artifacts to those exact relative paths under `/app/output`. It writes:
 
-- `result.json`: `case_id`, `status` (`success`/`partial`/`failed`), `main_result`,
-  `artifacts`, `files`, `editable_file`/`editable_deck`, `pdf`, `preview_images`,
-  `evidence_map`, `slide_plan`, `sources`, `uncertainty`/`uncertainties`,
-  `limitations`, `change_log`, `render_record`, `template_record`, `audit`,
-  `versions`, plus every original `output_contract` field (mapped by alias or
-  inferred; `contract_fields_inferred` / `contract_fields_unresolved` record how).
+- `result.json`: `case_id`, `status` (`success`/`partial`/`failed`), `status_reasons`,
+  `main_result`, `artifacts`, `files`, `editable_file`/`editable_deck`, `pdf`,
+  `preview_images`, `evidence_map`, `slide_plan`, `sources`,
+  `uncertainty`/`uncertainties`, `limitations`, `change_log`, `render_record`,
+  `template_record`, `audit`, `versions`, `dependency_status` (in `case_info.json`),
+  plus every original `output_contract` field (mapped by alias or inferred;
+  `contract_fields_inferred` / `contract_fields_unresolved` record how). OCR usage,
+  fallback render, template open failure, or unresolved contract fields set `partial`
+  and list the cause in `status_reasons`.
 - `paper_to_slides.pptx` (editable), `paper_to_slides.pdf`, `previews/slide-XX.png`,
   `contact_sheet.png`, `evidence_map.json`, `slide_plan.json`, `speaker_notes.md`,
   `paper_digest.md`, `paper_extraction.json`, `template_record.json`,
@@ -252,11 +260,13 @@ manifest/change log, and mention it in `main_result`.
 
 ## 8. Edge cases and honest failure handling
 
-- **Scanned/image-only PDF**: extraction attempts `tesseract` OCR if available and
-  records `ocr_used`/`ocr_langs` plus a warning to verify OCR-derived numbers. If OCR
-  is unavailable or returns too little text, the plan contains an explicit extraction
-  limitation slide and original page images (if extractable) instead of fabricated
-  science; `result.json.status` should reflect the partial result.
+- **Scanned/image-only PDF**: extraction attempts `tesseract` (or `ocr-tool`) OCR if
+  available and records `ocr_used`/`ocr_langs`/`ocr_dpi` plus a warning to verify
+  OCR-derived numbers. OCR is bounded by `PAPERDECK_MAX_OCR_PAGES` (default 24) and
+  `PAPERDECK_MAX_OCR_SECONDS` (default 240); `ocr_truncated` records skipped pages.
+  If OCR is unavailable or returns too little text, the plan contains an explicit
+  extraction limitation slide and original page images (if extractable) instead of
+  fabricated science; `result.json.status` should reflect the partial result.
 - **Password-protected/broken PDF**: extraction fails cleanly; write a `result.json`
   with `status: "failed"` or `"partial"`, an explicit reason, empty/limited artifacts,
   and no invented slides. Do not crash without a result file.
@@ -267,10 +277,14 @@ manifest/change log, and mention it in `main_result`.
   placeholder type/area/name, removes empty placeholders, auto-fits font size, and
   records layout choices in `build_summary.json`. If no usable title/body layout
   exists, it adds native text boxes within the slide bounds and records a warning.
-- **No python-pptx / no PyMuPDF**: `inspect_case.py` lists `python_modules` and
-  `local_tools`. If a required module is missing, try `python3 -m pip install --user
-  python-pptx pymupdf pillow` only if the environment permits; if installation is
-  impossible, report the missing dependency clearly rather than producing a fake deck.
+- **No python-pptx / no PyMuPDF**: `inspect_case.py` lists `python_modules`,
+  `local_tools` and `dependency_status` (critical/optional missing) in
+  `case_info.json`. `run_pipeline.py` fails early with a clear stage/reason if
+  python-pptx is missing; if another module is missing it uses documented fallbacks
+  (pdftotext/pdf-text-tool, pdftoppm/pdf-render-tool) and records a limitation. Try
+  `python3 -m pip install --user` only if the environment permits; otherwise report
+  the missing dependency rather than producing a fake deck. `requirements.txt`
+  declares the dependencies.
 - **No output contract**: produce the standard artifacts and a rich `result.json`
   (the finalize step reports `no_output_contract_key` as a warning only).
 
@@ -280,7 +294,7 @@ manifest/change log, and mention it in `main_result`.
 - `scripts/extract_paper.py` — PDF text/figure/table extraction + digest.
 - `scripts/plan_deck.py` — draft/normalize/check `plan.json`.
 - `scripts/build_deck.py` — template-aware editable PPTX builder.
-- `scripts/render_and_audit.py` — real-render-or-honest-fallback, 18-check audit,
+- `scripts/render_and_audit.py` — real-render-or-honest-fallback, 24-check audit,
   output assembly and `result.json`.
 - `scripts/run_pipeline.py` — deterministic end-to-end wrapper.
 - `scripts/validate_package.py` — package self-check (text-only, sizes, required
@@ -289,3 +303,5 @@ manifest/change log, and mention it in `main_result`.
 - `examples/` — minimal example inputs/plan, explicitly synthetic.
 - `README.md` — public-facing overview and quick run.
 - `SUBMISSION.md` — task/work/effect statement and verified local test summary.
+- `requirements.txt` — Python/system dependency declaration.
+- `CHANGELOG.md` — version history (current 1.1.0).
