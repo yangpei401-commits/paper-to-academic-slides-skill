@@ -45,6 +45,74 @@ def load_fitz():
             return None
 
 
+def probe_version(path):
+    for args in (["--version"], ["-V"], ["version"], ["--help"]):
+        try:
+            out = subprocess.run([path] + args, capture_output=True, text=True, timeout=10)
+            text = (out.stdout or out.stderr or "").strip()
+            if text:
+                line = text.splitlines()[0][:180]
+                return line
+        except Exception:
+            continue
+    return "available" if path else None
+
+
+def find_tool(*names):
+    for name in names:
+        p = shutil.which(name)
+        if p:
+            return p
+    return None
+
+
+def run_capture(cmd, timeout=120, env=None):
+    """Run a command with capture and timeout, killing child processes on timeout."""
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        return proc, None
+    except subprocess.TimeoutExpired:
+        return None, f"timeout after {timeout}s"
+    except Exception as exc:
+        return None, str(exc)
+
+
+def font_inventory():
+    """Record available font discovery tooling and a bounded font list."""
+    info = {"tool": None, "fonts": [], "source": None}
+    tool = find_tool("font-discovery", "font_discovery")
+    if tool:
+        info["tool"] = tool
+        proc, err = run_capture([tool, "--list"], timeout=20)
+        text = ((proc.stdout if proc else "") or (proc.stderr if proc else "") or "")
+        if not text.strip():
+            proc, err = run_capture([tool], timeout=20)
+            text = ((proc.stdout if proc else "") or (proc.stderr if proc else "") or "")
+        fonts = []
+        for line in text.splitlines():
+            line = line.strip()
+            if line and len(line) <= 120:
+                fonts.append(line)
+        if fonts:
+            info["fonts"] = sorted(set(fonts))[:300]
+            info["source"] = "font-discovery"
+            return info
+    fc = find_tool("fc-list")
+    if fc:
+        proc, err = run_capture([fc, ":", "family"], timeout=20)
+        text = (proc.stdout if proc else "") or ""
+        fonts = []
+        for line in text.splitlines():
+            for part in line.split(","):
+                part = part.strip()
+                if part:
+                    fonts.append(part)
+        info["tool"] = fc
+        info["fonts"] = sorted(set(fonts))[:300]
+        info["source"] = "fc-list"
+    return info
+
+
 def find_office_renderer(case_info=None):
     """Return (kind, path_or_cmd, version)."""
     candidates = []
@@ -90,15 +158,7 @@ def find_office_renderer(case_info=None):
             uniq.append((kind, path))
     if uniq:
         kind, path = uniq[0]
-        version = None
-        try:
-            out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=20)
-            version = (out.stdout or out.stderr or "").splitlines()[0][:160] if (out.stdout or out.stderr) else None
-        except Exception:
-            try:
-                version = "available"
-            except Exception:
-                pass
+        version = probe_version(path)
         return kind, path, version
     # Windows PowerPoint COM (opt-in; in headless/CI environments it can hang on dialogs).
     if os.environ.get("PAPERDECK_ENABLE_POWERPOINT", "").lower() in ("1", "true", "yes"):
@@ -270,6 +330,7 @@ def render_deck(work_dir, out_dir=None, dpi=120):
         "status": "failed", "engine": "none", "engine_version": None, "is_real_office_render": False,
         "pptx": str(pptx), "pptx_exists": pptx.exists(), "pdf": None, "pdf_pages": 0, "slide_count": len((plan or {}).get("slides", [])),
         "previews": [], "contact_sheet": None, "fonts": [], "blank_pages": [], "warnings": [], "limitations": [], "dpi": dpi,
+        "font_tools": font_inventory(), "helper_commands": [], "dependency_notes": [],
     }
     if not pptx.exists():
         record["warnings"].append("PPTX not found; run build_deck.py first")
@@ -304,18 +365,24 @@ def render_deck(work_dir, out_dir=None, dpi=120):
             [exe, str(pptx), str(pdf_target)],
             [exe, str(pptx), "--out", str(pdf_target)],
             [exe, "--input", str(pptx), "--output", str(pdf_target)],
+            [exe, "--input", str(pptx), "--output", str(pdf_target), "--format", "pdf"],
             [exe, str(pptx), "--outdir", str(out_dir)],
             [exe, str(pptx), "-o", str(pdf_target)],
+            [exe, "--pptx", str(pptx), "--pdf", str(pdf_target)],
+            [exe, "render", str(pptx), "--out", str(pdf_target)],
+            [exe, "convert", str(pptx), "--output", str(pdf_target)],
         ]
+        started_at = time.time()
         for cmd in variants:
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-                warn.append(f"office helper '{Path(exe).name}' {cmd[1:]} returncode={proc.returncode}")
-            except Exception as exc:
-                warn.append(f"office helper failed: {exc}")
-            cands = sorted(Path(out_dir).glob("*.pdf"))
+            proc, err = run_capture(cmd, timeout=180)
+            record["helper_commands"].append({"cmd": [str(x) for x in cmd], "returncode": getattr(proc, "returncode", None), "error": err})
+            warn.append(f"office helper '{Path(exe).name}' {cmd[1:]} returncode={getattr(proc, 'returncode', None)} err={err or ''}"[:400])
+            cands = [p for p in (Path(out_dir)).glob("*.pdf") if p.exists() and p.stat().st_mtime >= started_at - 1]
+            if pdf_target.exists():
+                pdf = pdf_target
+                break
             if cands:
-                pdf = cands[0]
+                pdf = sorted(cands, key=lambda p: p.stat().st_mtime, reverse=True)[0]
                 break
         record["engine"] = "office-helper"
         record["engine_version"] = version
@@ -387,14 +454,32 @@ def render_deck(work_dir, out_dir=None, dpi=120):
         except Exception as exc:
             record["warnings"].append(f"PyMuPDF preview render failed: {exc}")
     if not previews:
-        # Try pdftoppm.
+        # Try pdftoppm, then an environment-provided pdf-render-tool helper.
         if shutil.which("pdftoppm"):
-            proc = subprocess.run(["pdftoppm", "-png", "-r", str(dpi), str(pdf), str(prev_dir / "slide")], capture_output=True, text=True, timeout=120)
+            proc, err = run_capture(["pdftoppm", "-png", "-r", str(dpi), str(pdf), str(prev_dir / "slide")], timeout=120)
             previews = sorted(str(p) for p in prev_dir.glob("slide*.png"))
             if previews:
                 record["pdf_pages"] = len(previews)
+            elif err:
+                record["warnings"].append(f"pdftoppm failed: {err}")
         else:
-            record["warnings"].append("No PDF-to-PNG renderer available (PyMuPDF/pdftoppm missing).")
+            pdf_tool = find_tool("pdf-render-tool", "pdf_render_tool")
+            if pdf_tool:
+                attempts = [
+                    [pdf_tool, str(pdf), "--outdir", str(prev_dir), "--dpi", str(dpi)],
+                    [pdf_tool, str(pdf), "--output", str(prev_dir)],
+                    [pdf_tool, "--input", str(pdf), "--outdir", str(prev_dir)],
+                    [pdf_tool, str(pdf), str(prev_dir)],
+                ]
+                for cmd in attempts:
+                    proc, err = run_capture(cmd, timeout=120)
+                    record["helper_commands"].append({"cmd": [str(x) for x in cmd], "returncode": getattr(proc, "returncode", None), "error": err})
+                    previews = sorted(str(p) for p in prev_dir.glob("*.png"))
+                    if previews:
+                        record["pdf_pages"] = len(previews)
+                        break
+            if not previews:
+                record["warnings"].append("No PDF-to-PNG renderer available (PyMuPDF/pdftoppm/pdf-render-tool missing).")
     # Rename pdftoppm outputs to slide-01.png naming for consistency if needed.
     norm_previews = []
     for i, p in enumerate(sorted(previews), start=1):
@@ -554,16 +639,32 @@ def audit_deck(work_dir, out_dir=None):
     min_font_warn = []
     distortion_warn = []
     non_placeholder_text_ok = True
+    overlap_issues = []
+    notes_repetition = []
+    slide_texts = []
+    page_number_missing = []
+    table_issues = []
+    footer_expected = bool((case_info.get("constraints", {}).get("template_rules") or {}).get("footer_text")
+                           or (case_info.get("constraints", {}).get("template_rules") or {}).get("footer")
+                           or case_info.get("starting_deck_pptx"))
 
     for i, slide in enumerate(deck_slides):
         sn = i + 1
         texts = []
         title_text = ""
+        text_box_entries = []
         for sh in slide.shapes:
             if getattr(sh, "has_text_frame", False):
                 t = norm_ws(sh.text_frame.text)
                 if t:
                     texts.append(t)
+                    try:
+                        bx0, by0 = sh.left / EMU_PER_INCH, sh.top / EMU_PER_INCH
+                        bx1, by1 = bx0 + sh.width / EMU_PER_INCH, by0 + sh.height / EMU_PER_INCH
+                        if (bx1 - bx0) > 0.5 and (by1 - by0) > 0.25:
+                            text_box_entries.append({"name": sh.name, "bbox": (bx0, by0, bx1, by1)})
+                    except Exception:
+                        pass
                     if sh.is_placeholder and str(sh.placeholder_format.type).startswith(("TITLE", "CENTER_TITLE")):
                         title_text = t
             try:
@@ -610,13 +711,50 @@ def audit_deck(work_dir, out_dir=None):
                         pass
             except Exception:
                 pass
+            # Tables.
+            try:
+                if getattr(sh, "has_table", False):
+                    tbl = sh.table
+                    rows = len(tbl.rows) if tbl is not None else 0
+                    cols = len(tbl.columns) if tbl is not None else 0
+                    if rows < 2 or cols < 2:
+                        table_issues.append({"slide": sn, "shape": sh.name, "rows": rows, "cols": cols})
+            except Exception:
+                pass
+        # Overlapping text boxes (geometry heuristic; warn only).
+        for i in range(len(text_box_entries)):
+            for j in range(i + 1, len(text_box_entries)):
+                a, b = text_box_entries[i], text_box_entries[j]
+                ax0, ay0, ax1, ay1 = a["bbox"]
+                bx0, by0, bx1, by1 = b["bbox"]
+                ix = max(0.0, min(ax1, bx1) - max(ax0, bx0))
+                iy = max(0.0, min(ay1, by1) - max(ay0, by0))
+                if ix <= 0 or iy <= 0:
+                    continue
+                inter = ix * iy
+                min_area = max(0.01, min((ax1 - ax0) * (ay1 - ay0), (bx1 - bx0) * (by1 - by0)))
+                if inter / min_area > 0.35:
+                    overlap_issues.append({"slide": sn, "a": a["name"], "b": b["name"], "overlap_frac": round(inter / min_area, 2)})
         text_shape_counts.append(len(texts))
+        slide_texts.append(" ".join(texts))
+        if footer_expected:
+            has_page_num = any(re.search(rf"(?:^|\D){sn}(?:\D|$)", t) for t in texts)
+            if not has_page_num:
+                page_number_missing.append(sn)
         try:
             has_notes = slide.has_notes_slide and len(norm_ws(slide.notes_slide.notes_text_frame.text)) >= 20
+            notes_text = norm_ws(slide.notes_slide.notes_text_frame.text) if has_notes else ""
         except Exception:
             has_notes = False
+            notes_text = ""
         if has_notes:
             notes_ok_count += 1
+            page_words = set(re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", slide_texts[-1].lower()))
+            note_words = set(re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", notes_text.lower()))
+            if page_words and note_words:
+                overlap_ratio = len(page_words & note_words) / max(1, len(page_words))
+                if overlap_ratio > 0.82:
+                    notes_repetition.append({"slide": sn, "overlap_ratio": round(overlap_ratio, 2)})
         else:
             notes_issues.append({"slide": sn, "issue": "missing_or_short_notes"})
     add("all_slides_have_notes", notes_ok_count == n_slides and n_slides > 0, "fail", f"{notes_ok_count}/{n_slides} slides have substantive notes")
@@ -624,6 +762,10 @@ def audit_deck(work_dir, out_dir=None):
     add("shapes_within_slide_bounds", len(bounds_issues) == 0, "fail", f"{len(bounds_issues)} out-of-bounds shapes" + (f" e.g. {bounds_issues[:3]}" if bounds_issues else ""))
     add("text_overflow_absent", len([x for x in overflow_issues if x.get("ratio", 0) > 1.25]) == 0, "fail" if any(x.get("ratio", 0) > 1.25 for x in overflow_issues) else "warn", f"{len(overflow_issues)} text shapes estimated over capacity" + (f" e.g. {overflow_issues[:4]}" if overflow_issues else ""))
     add("minimum_font_size", len(min_font_warn) == 0, "warn", f"{len(min_font_warn)} text shapes below 9pt" + (f" e.g. {min_font_warn[:3]}" if min_font_warn else ""))
+    add("text_shapes_no_overlap", len(overlap_issues) == 0, "warn", f"{len(overlap_issues)} overlapping text shapes" + (f" e.g. {overlap_issues[:3]}" if overlap_issues else ""))
+    add("notes_not_repetitive", len(notes_repetition) == 0, "warn", f"{len(notes_repetition)} slides whose notes largely repeat slide text" + (f" e.g. {notes_repetition[:3]}" if notes_repetition else ""))
+    add("footer_page_number_consistency", (len(page_number_missing) == 0) if footer_expected else True, "warn" if footer_expected else "info", f"missing page numbers on slides {page_number_missing}" if page_number_missing else ("page numbers/footers present" if footer_expected else "no footer/page-number expectation detected"))
+    add("table_structure_valid", len(table_issues) == 0, "warn", f"{len(table_issues)} tables with <2 rows/cols" + (f" e.g. {table_issues[:3]}" if table_issues else ""))
 
     # Evidence/plan-level checks.
     for i, sl in enumerate(plan_slides):
@@ -688,6 +830,13 @@ def audit_deck(work_dir, out_dir=None):
             add("theme_fonts_rendered", True, "info", f"theme fonts present/substituted consistently; rendered fonts: {rendered_fonts[:8]}")
     else:
         add("theme_fonts_rendered", True, "info", "font substitution check skipped (no theme fonts, no rendered font list, or fallback render)")
+    available_fonts = (render_record.get("font_tools") or {}).get("fonts") or []
+    if theme_fonts_ref and available_fonts:
+        avail_norm = " ".join(available_fonts).lower()
+        missing_avail = [f for f in theme_fonts_ref if f.lower().split("-")[0] not in avail_norm]
+        add("theme_fonts_available", len(missing_avail) == 0, "warn", f"theme fonts not in discovered system fonts: {missing_avail}" if missing_avail else "theme fonts present in discovered system fonts")
+    else:
+        add("theme_fonts_available", True, "info", "system font discovery unavailable; check theme fonts against rendered PDF fonts when real render exists")
 
     # Render checks.
     previews = render_record.get("previews") or []
@@ -700,6 +849,29 @@ def audit_deck(work_dir, out_dir=None):
         add("real_office_render", True, "info", f"real renderer: {render_record.get('engine')} {render_record.get('engine_version') or ''}")
     add("no_blank_preview_pages", len(render_record.get("blank_pages") or []) == 0, "warn", f"blank pages: {render_record.get('blank_pages') or 'none'}")
     add("image_aspect_ratio_preserved", len(distortion_warn) == 0, "warn", f"{len(distortion_warn)} distorted images" + (f" e.g. {distortion_warn[:3]}" if distortion_warn else ""))
+    rendered_text_mismatches = []
+    if render_record.get("is_real_office_render") and render_record.get("pdf") and Path(render_record.get("pdf")).exists():
+        fitz_audit = load_fitz()
+        if fitz_audit is not None:
+            try:
+                rdoc = fitz_audit.open(str(render_record["pdf"]))
+                for i, sl in enumerate(plan_slides):
+                    if i >= len(rdoc):
+                        break
+                    ptxt = norm_for_match(rdoc[i].get_text("text") or "")
+                    title_norm = norm_for_match(sl.get("title", ""))
+                    probe = title_norm[:10]
+                    if len(probe) >= 5 and probe not in ptxt:
+                        rendered_text_mismatches.append({"slide": i + 1, "title": sl.get("title", "")})
+                rdoc.close()
+            except Exception as exc:
+                rendered_text_mismatches.append({"slide": 0, "error": str(exc)})
+        if rendered_text_mismatches:
+            add("rendered_text_matches_plan", False, "warn", f"{len(rendered_text_mismatches)} slides: title text not found in rendered PDF text" + f" e.g. {rendered_text_mismatches[:3]}")
+        else:
+            add("rendered_text_matches_plan", True, "info", "slide titles found in rendered PDF text")
+    else:
+        add("rendered_text_matches_plan", True, "info", "skipped: no real Office render or fallback PDF")
 
     # Count failures/warnings.
     fails = [c for c in checks if not c["passed"] and c["severity"] == "fail"]
@@ -737,6 +909,9 @@ def audit_deck(work_dir, out_dir=None):
             "evidence_issues": quote_failures, "figure_ref_errors": fig_ref_errors, "number_warnings": number_warnings,
             "overflow_issues": overflow_issues, "bounds_issues": bounds_issues, "min_font_warnings": min_font_warn,
             "image_distortion_warnings": distortion_warn, "notes_issues": notes_issues,
+            "overlap_issues": overlap_issues, "notes_repetition": notes_repetition,
+            "page_number_missing": page_number_missing, "table_issues": table_issues,
+            "rendered_text_mismatches": rendered_text_mismatches,
         },
         "limitations": list(render_record.get("limitations") or []) + list(paper.get("warnings") or [])[:5],
     }
@@ -1021,12 +1196,26 @@ def assemble_result(work_dir, out_dir):
     versions["office_renderer"] = {"engine": render_record.get("engine"), "version": render_record.get("engine_version"), "is_real_office_render": render_record.get("is_real_office_render")}
 
     status = "success"
+    status_reasons = []
     if not (out_dir / "paper_to_slides.pptx").exists():
         status = "failed"
+        status_reasons.append("editable_deck_missing")
     elif audit.get("status") == "failed":
         status = "failed"
-    elif audit.get("status") == "partial" or render_record.get("status") != "success":
-        status = "partial"
+        status_reasons.append("audit_failed")
+    else:
+        if audit.get("status") == "partial":
+            status_reasons.append("audit_partial")
+        if render_record.get("status") != "success":
+            status_reasons.append(f"render_{render_record.get('status')}")
+        if paper.get("ocr_used"):
+            status_reasons.append("ocr_text_requires_verification")
+        elif paper.get("needs_ocr"):
+            status_reasons.append("sparse_pdf_text_layer")
+        if template_record.get("template_failed"):
+            status_reasons.append("template_open_failed")
+        if status_reasons:
+            status = "partial"
 
     result = {
         "schema": "paper-to-academic-slides/result/v1",
@@ -1066,6 +1255,9 @@ def assemble_result(work_dir, out_dir):
         "contract_fields_inferred": [],
         "contract_fields_unresolved": [],
         "contract_paths_created": contract_path_map,
+        "status_reasons": status_reasons,
+        "run_log": str(work_dir / "pipeline_status.json") if (work_dir / "pipeline_status.json").exists() else "",
+        "output_dir": str(out_dir),
     }
 
     # Map contract fields.
@@ -1105,6 +1297,14 @@ def assemble_result(work_dir, out_dir):
         "pages": result["slide_count"], "language": plan.get("language"),
         "skill": {"name": "paper-to-academic-slides", "version": SKILL_VERSION},
         "records": {"render_record": render_record, "template_record": template_record, "versions": versions, "change_log": change_log},
+        "presentation_plan": {"path": str(out_dir / "slide_plan.json"), "slides": slide_entries, "plan": plan},
+        "slide_evidence_map": evidence_map, "evidence_locations": evidence_map, "source_evidence": evidence_map,
+        "preview_screenshots": result["preview_files"], "deliverable_paths": result["files"],
+        "render_info": render_record, "render_details": render_record, "template_info": template_record,
+        "uncertainty_report": uncertainties, "limitations_and_risks": limitations,
+        "change_records": change_log, "version_record": versions, "runtime_versions": versions,
+        "result_json": str(out_dir / "result.json"), "output_path": str(out_dir),
+        "pdf_export_path": pdf_path, "deck_pptx_path": deck_path,
     }
     present = []
     inferred = []
@@ -1146,9 +1346,21 @@ def assemble_result(work_dir, out_dir):
                 val = uncertainties if "uncertaint" in normkey else (limitations if "limitation" in normkey else (sources if "source" in normkey else change_log))
             elif re.search(r"(slide|outline|plan)", normkey):
                 val = slide_entries
+            elif re.search(r"(result|summary|main)", normkey):
+                val = main_result
             else:
                 val = main_result
             inferred.append(field)
+        # Adapt value shape to an explicit example type in output_contract when safely possible.
+        if isinstance(contract, dict) and field in contract:
+            example = contract.get(field)
+            if isinstance(example, list) and isinstance(val, dict):
+                val = list(val.values())
+            elif isinstance(example, str) and isinstance(val, list) and all(isinstance(x, str) for x in val):
+                if example.lower().endswith((".png", ".jpg", ".jpeg")) and val and all(str(x).lower().endswith((".png", ".jpg", ".jpeg")) for x in val):
+                    pass  # keep preview list; contract might describe a collection with a string example
+                elif example.lower().endswith((".pptx", ".pdf")) and len(val) == 1:
+                    val = val[0]
         if val is None:
             val = main_result
             inferred.append(field)
@@ -1158,6 +1370,9 @@ def assemble_result(work_dir, out_dir):
     result["contract_fields_present"] = sorted(set(contract_fields))
     result["contract_fields_inferred"] = inferred
     result["contract_fields_unresolved"] = unresolved
+    if unresolved and result.get("status") == "success":
+        result["status"] = "partial"
+        result["status_reasons"] = list(result.get("status_reasons") or []) + ["contract_fields_unresolved"]
     if contract is not None:
         result["output_contract_echo"] = contract
     write_json(out_dir / "result.json", result)
