@@ -45,6 +45,7 @@ examples/                        明确标注为合成的 case/task/plan 示例
   - Case C：纯扫描无文本层 PDF（含合成图）+ 无模板 + 精确 5 页，tesseract 可用时执行 OCR（`ocr_used=true`，`ocr_dpi=300`，`status=partial` 且 `status_reasons` 含 `ocr_text_requires_verification`）并生成 5 页；无 OCR 路径也通过“文本提取受限”页安全降级，不抛异常、不编造内容。
   - Case A10：精确 10 页扩展，使用未使用引文自动插入“Background / Key results (cont.) / Key results (cont.) (2)”等实质内容页，`plan check` 0 error 0 warning，25 项审计 0 fail 1 warn。
   - 模板组合：任务文本明确要求“在起始 deck 基础上修改/起始/初稿/编辑”时优先保留 starting deck（`starting_deck_priority_task`）；无明确任务线索且主题/母版/版式哈希一致时保留 starting deck（`starting_deck_matches_template_design`）；无明确线索且哈希不一致时优先 template（`template_preferred_design_mismatch`）；两种模式下模板保护均为 true。
+  - Case Complex：双栏合成论文（含公式文本块、schematic 示意图、data 图、表格）+ 模板，精确 8 页；`Fig. 1` 被分类为 `schematic` 且不携带数值结果 bullet，`Fig. 2` 分类为 `data`，`Table 1` 分类为 `table`，`paper.json.equations` 抽出 1 条公式；25 项审计 0 fail 1 warn。
   - 所有脚本 `py_compile`/内存 compile 检查通过；`validate_package.py` 检查包为纯文本、文件数与大小合规、无凭证，并扫描更广的 token 模式。
 
 ### 2.3 限制与诚实说明
