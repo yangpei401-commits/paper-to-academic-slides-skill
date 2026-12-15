@@ -179,12 +179,20 @@ def parse_slide_count(text, explicit=None):
     # Contextual patterns only; avoids mistaking paper page counts for slide limits.
     ctx = r"(?:slides?|ppt|pptx|deck|presentation|talk|幻灯片|演示文稿|演示|汇报|PPT)"
     patterns_max = [
-        rf"(?:最多|不超过|至多|上限(?:为|是)?|控制在|限(?:制)?(?:在|为)?)\s*(\d+)\s*(?:页|张|slides?|pages?)",
-        rf"(?:max(?:imum)?|at most|no more than|up to|not exceed|≤|<=)\s*(\d+)\s*(?:slides?|pages?|张)",
-        rf"{ctx}[^\n。.{{}}]{{0,30}}(?:最多|不超过|上限|max(?:imum)?|at most|no more than)\s*(\d+)\s*(?:页|张|slides?|pages?)",
+        rf"(?:最多|不超过|不得超过|不多于|至多|上限(?:为|是)?|控制在|限(?:制)?(?:在|为)?)\s*(\d+)\s*(?:页|张|slides?|pages?)",
+        rf"(?:max(?:imum)?|at most|no more than|up to|not exceed|≤|<=|within|limited to)\s*(\d+)\s*(?:slides?|pages?|张)",
+        rf"(\d+)\s*(?:页|张|slides?|pages?)\s*(?:以内|之内|或更少|or fewer|max(?:imum)?|limit)",
+        rf"(\d+)\s*[- ]?slides?\s*(?:max(?:imum)?|limit)",
+        rf"{ctx}[^\n。.{{}}]{{0,30}}(?:最多|不超过|不得超过|上限|max(?:imum)?|at most|no more than)\s*(\d+)\s*(?:页|张|slides?|pages?)",
         rf"(?:slides?|pages?)[^\n。.{{}}]{{0,20}}(?:max(?:imum)?|limit|上限)[^\d]{{0,8}}(\d+)",
         rf"页数(?:上限|限制|不超过|最多|≤|<=)?\s*[：:=]?\s*(\d+)",
     ]
+    # Range like "5-8 slides" / "5 至 8 页": treat upper bound as max.
+    m_range = re.search(r"(?<![\d.])\d+\s*[-–~至到]\s*(\d+)\s*(?:页|张|slides?|pages?)", text, re.I)
+    if m_range:
+        n = int(m_range.group(1))
+        if 2 <= n <= 100:
+            return n, "max", "text:range-upper-bound"
     patterns_exact = [
         rf"(?:恰好|固定(?:为)?|共(?:需)?|总共(?:需)?|限制为|使用|输出|生成)\s*(\d+)\s*(?:页|张)(?:幻灯片|PPT|演示|汇报|以内)?",
         rf"(?:exactly|fixed (?:at|to)|total of|in total|use|produce|generate|create)\s*(\d+)\s*(?:slides?|pages?)",
@@ -240,9 +248,26 @@ def parse_language(text, case_obj):
             return "zh", "case.json"
         if any(w in vl for w in ("en", "英文", "english")):
             return "en", "case.json"
-    m = re.search(r"(?:用|使用|以)\s*(中文|英文|汉语|English|Chinese)", text, re.I)
-    if m:
-        return ("zh" if m.group(1).lower() in ("中文", "汉语", "chinese") else "en"), "text:pattern"
+    # Explicit task language cues (both word orders and English phrasing).
+    lang_patterns = [
+        r"(?:用|使用|以)\s*(中文|英文|英语|汉语|English|Chinese)",
+        r"(中文|英文|英语|汉语|English|Chinese)\s*(?:PPT|ppt|幻灯片|演示文稿|演示|汇报|演讲|slides?|presentation|deck)",
+        r"(?:PPT|ppt|幻灯片|演示文稿|slides?|presentation|deck)\s*(?:用|使用|以|in|into|of)?\s*(中文|英文|英语|汉语|English|Chinese)",
+        r"(?:制作|生成|输出|做|write|make|create|prepare)[^\n。；;]{0,16}(?:英文|英语|中文|汉语|English|Chinese)\s*(?:PPT|ppt|幻灯片|演示|slides?|presentation|deck)?",
+        r"\b(?:in|into)\s+(English|Chinese)\b",
+        r"\b(English|Chinese)\s+(?:slides?|presentation|deck|version)\b",
+    ]
+    for pat in lang_patterns:
+        m = re.search(pat, text, re.I)
+        if m:
+            tok = (m.group(1) or "").lower()
+            if tok in ("中文", "汉语", "chinese"):
+                return "zh", "text:explicit-language"
+            if tok in ("英文", "英语", "english"):
+                return "en", "text:explicit-language"
+    # Bilingual request: default to Chinese only when explicitly asked for both.
+    if re.search(r"(中英双语|双语\s*(?:PPT|幻灯片|汇报)|bilingual)", text, re.I):
+        return "zh", "text:bilingual-default-zh"
     return language_of_text(text), "text:language-heuristic"
 
 
