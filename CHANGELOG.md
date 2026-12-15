@@ -7,7 +7,7 @@
 - Added render adapters/probes for environment tools (`office-renderer`, `pdf-render-tool`, `pdf-text-tool`, `ocr-tool`, `font-discovery`), bounded command timeouts, and richer render records.
 - OCR is bounded by page/time budgets (`PAPERDECK_MAX_OCR_PAGES`, `PAPERDECK_MAX_OCR_SECONDS`) and can fall back to `ocr-tool`; PDF text fallback can use `pdf-text-tool`.
 - Dependency status is recorded during inspection; the pipeline fails early with an explicit message if python-pptx is missing.
-- Audit expanded with text-overlap, notes-repetition, footer/page-number, table-structure, system-font-availability, and rendered-text-consistency checks.
+- Audit expanded with text-overlap, notes-repetition, footer/page-number, table-structure, system-font-availability, schematic-vs-data, and rendered-text-consistency checks (25 checks total).
 - OCR now marks result status `partial` consistently with the documented contract; status reasons are recorded; unresolved contract fields also force `partial`.
 - Contract mapping has broader aliases and conservative value-shape adaptation for list/dict examples.
 - Failure handling preserves an already built editable deck/PDF/previews as a partial deliverable.
