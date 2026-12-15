@@ -9,11 +9,14 @@ For each discovered paper PDF (primary paper first):
 2. Records the actual page count, page size, metadata (title guess, authors guess,
    DOI, arXiv id, year), and a per-page text layer in `paper.json`.
 3. If the text layer is nearly empty (scanned/image-only PDF), attempts OCR with
-   `tesseract` when available (languages `eng+chi_sim` if installed, else `eng` or
-   `chi_sim`), stores per-page text and OCR metadata (`ocr_used`, `ocr_engine`,
-   `ocr_langs`, `ocr_dpi=300`), and emits an `ocr_applied` warning. OCR text is lower
-   quality: verify numbers and units before using them, and keep both the warning and
-   the OCR limitation in `result.json`.
+   `tesseract` or an environment-provided `ocr-tool` when available (languages
+   `eng+chi_sim` if installed, else `eng` or `chi_sim`). Per-page text and OCR
+   metadata (`ocr_used`, `ocr_engine`, `ocr_langs`, `ocr_dpi=300`,
+   `ocr_pages_processed`, `ocr_truncated`) are stored and an `ocr_applied` warning is
+   emitted. OCR is bounded by `PAPERDECK_MAX_OCR_PAGES` (default 24) and
+   `PAPERDECK_MAX_OCR_SECONDS` (default 240). OCR text is lower quality: verify
+   numbers and units before using them, and keep both the warning and the OCR
+   limitation in `result.json` (OCR sets `status=partial`).
 4. Segments text by section using block geometry and headings (`Abstract`,
    `Introduction`, `Methods`, `Results`, `Discussion`, `Conclusion`, `Limitations`,
    `References`, etc., plus numbered/Chinese headings). Inline OCR headings such as
