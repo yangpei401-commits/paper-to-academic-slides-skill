@@ -11,8 +11,9 @@ For each discovered paper PDF (primary paper first):
 3. If the text layer is nearly empty (scanned/image-only PDF), attempts OCR with
    `tesseract` when available (languages `eng+chi_sim` if installed, else `eng` or
    `chi_sim`), stores per-page text and OCR metadata (`ocr_used`, `ocr_engine`,
-   `ocr_langs`), and emits an `ocr_applied` warning. OCR text is lower quality:
-   verify numbers and units before using them, and keep the warning in `result.json`.
+   `ocr_langs`, `ocr_dpi=300`), and emits an `ocr_applied` warning. OCR text is lower
+   quality: verify numbers and units before using them, and keep both the warning and
+   the OCR limitation in `result.json`.
 4. Segments text by section using block geometry and headings (`Abstract`,
    `Introduction`, `Methods`, `Results`, `Discussion`, `Conclusion`, `Limitations`,
    `References`, etc., plus numbered/Chinese headings). Inline OCR headings such as
