@@ -54,9 +54,9 @@ python3 "$SKILL_DIR/scripts/run_pipeline.py" --input /input --work /app/work --o
 - **Robust failure handling**: corrupt/encrypted PDFs and fatal stages still leave a
   truthful `result.json`; if a deck was already built, it is preserved as a partial
   deliverable with its PDF/previews instead of being discarded.
-- **Richer audit**: 24 checks including text overlap, note repetition, footer/page
-  numbering, table structure, system-font availability, and rendered-text
-  consistency, in addition to evidence, template, render and layout checks.
+- **Richer audit**: 25 checks including text overlap, note repetition, footer/page
+  numbering, table structure, system-font availability, schematic-vs-data misuse,
+  and rendered-text consistency, in addition to evidence, template, render and layout checks.
 
 ## Local verification status
 
@@ -64,7 +64,7 @@ Synthetic cases (English template + exact 7 slides; Chinese starting deck +
 max 6 slides + nested contract paths; scanned PDF + OCR + exact 5 slides), a
 10-slide exact expansion case, template/starting-deck matching and mismatching
 combinations, and a corrupt-PDF failure test were run locally. All successful
-builds passed the 24-check audit with 0 failures and 1 warning
+builds passed the 25-check audit with 0 failures and 1 warning
 (`real_office_render` fallback) on the development machine, which has no
 LibreOffice; real Office rendering is expected in the evaluation container when
 `office-renderer`/LibreOffice is available. Local `result.json.status` is
