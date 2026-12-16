@@ -33,7 +33,7 @@ examples/                        明确标注为合成的 case/task/plan 示例
 ### 2.2 关键设计
 
 - **真实文件读取**：`inspect_case.py` 扫描 `/input` 及 `case.json` 引用的外部文件，按文件内容/名称/`case.json` 键共同判定论文、模板与起始 deck；`extract_paper.py` 打开实际 PDF（PyMuPDF 优先，`pdftotext` 回退），不假设“答案层”。
-- **证据可核验**：每条引文带页码、block/sentence id、locator 与原文 quote；`plan_deck.py check` 与 `render_and_audit.py audit` 分别检查引文匹配、带单位数值可追溯、图表引用可解析、页级证据映射完整；`evidence_map.json` 与 `slide_plan.json` 随结果交付。
+- **证据可核验**：每条引文带页码、block/sentence id、locator 与原文 quote；`plan_deck.py check` 与 `render_and_audit.py audit` 分别检查引文匹配、带单位数值可追溯、图表引用可解析、页级证据映射完整；`evidence_map.json` 还包含 `numeric_evidence` 与逐 bullet 的 `bullet_evidence`（最佳支撑引文、页码、locator、匹配分数与 verified），并随结果交付。
 - **模板保真**：模板模式移除示例页但保留母版/主题/版式；起始 deck 模式按索引原地复用并增删尾部页；记录受保护部件的 SHA-256，构建后校验 `template_parts_preserved`。版式按占位符类型/面积/正文区评分选择，文本写入占位符以继承模板样式，不扁平化为图片。
 - **诚实渲染**：渲染顺序为环境变量指定 → LibreOffice/soffice 常见路径 → helper CLI 常见参数约定 → resources.yaml 提示；Windows PowerPoint COM 默认禁用（易挂起）。无真实渲染器时生成**明确标注**的示意预览、PDF/PNG/contact sheet，设置 `is_real_office_render=false` 与 limitation，最终 `status=partial`，绝不伪造真实渲染记录。
 - **契约完备**：`finalize` 生成包含 `case_id` 的丰富 `result.json`，对所有 `output_contract` 字段做别名映射与名称启发式推断（记录 `contract_fields_present`、`contract_fields_inferred`、`contract_fields_unresolved`），并把 `deliverables/...` 等嵌套契约路径复制到 `/app/output` 对应位置，记录 `contract_paths_created` 与 `contract_validation`。
