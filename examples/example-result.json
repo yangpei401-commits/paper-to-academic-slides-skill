@@ -1,0 +1,47 @@
+{
+  "_note": "Synthetic example only; paths and numbers are illustrative, not a real evaluation run.",
+  "case_id": "example-case",
+  "status": "partial",
+  "status_reasons": ["render_partial"],
+  "storyline": {
+    "problem": "Can a compact model retain accuracy under low signal-to-noise conditions?",
+    "method": "A baseline-aware normalization module combined with channel attention.",
+    "main_result": "Accuracy improves from 62.0% to 88.0% on the synthetic DemoSpec test set.",
+    "limitation": "Evaluation is limited to 1000-1600 nm spectral data.",
+    "takeaway": "Compact modeling can improve accuracy within the reported benchmark and spectral range."
+  },
+  "main_result": {
+    "title": "Example academic presentation",
+    "language": "en",
+    "slide_count": 3,
+    "storyline": {
+      "problem": "Can a compact model retain accuracy under low signal-to-noise conditions?",
+      "method": "A baseline-aware normalization module combined with channel attention.",
+      "main_result": "Accuracy improves from 62.0% to 88.0% on the synthetic DemoSpec test set.",
+      "limitation": "Evaluation is limited to 1000-1600 nm spectral data.",
+      "takeaway": "Compact modeling can improve accuracy within the reported benchmark and spectral range."
+    },
+    "slides": [
+      {"index": 1, "id": "s1", "title": "Example academic presentation", "claim": "Example title slide", "kind": "title", "evidence_locators": ["p.1"]}
+    ]
+  },
+  "editable_deck": "/app/output/paper_to_slides.pptx",
+  "pdf": "/app/output/paper_to_slides.pdf",
+  "preview_images": ["/app/output/previews/slide-01.png"],
+  "evidence_map": "example-evidence-map.json",
+  "slide_plan": {"path": "/app/output/slide_plan.json", "slides": []},
+  "sources": [{"id": "paper.pdf", "role": "paper", "sha256": "synthetic-example-sha256"}],
+  "uncertainty": ["Rendering uses a clearly labeled schematic fallback in this synthetic example."],
+  "limitations": ["Synthetic example; not a real paper or platform score."],
+  "change_log": ["Created illustrative result schema example."],
+  "contract_fields_unresolved": [],
+  "contract_validation": {
+    "expected_fields": ["case_id", "status", "editable_deck", "pdf", "preview_images", "evidence_map"],
+    "present_fields": ["case_id", "status", "editable_deck", "pdf", "preview_images", "evidence_map"],
+    "inferred_fields": [],
+    "unresolved_fields": [],
+    "all_contract_paths_exist": true
+  },
+  "contract_paths_created": {},
+  "versions": {"skill": "1.2.0"}
+}
