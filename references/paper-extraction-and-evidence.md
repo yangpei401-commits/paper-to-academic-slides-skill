@@ -48,9 +48,9 @@ For each discovered paper PDF (primary paper first):
 - `tables`: `[{id, page, caption, rows, bbox, method?, image?, figure_type, is_quantitative}]`
 - `quotes`: `[{id, page, block_index, sentence_index, section, text, locator,
   has_number, claim_cue, limit_cue}]`
-- `equations`: `[{page, block_index, text, bbox}]` — compact equation-like text blocks
-  surfaced in the digest for review; not rendered as native slides, inspect page images
-  when exact formula typography matters.
+- `equations`: `[{page, block_index, text, bbox, image?}]` — compact equation-like text blocks
+  surfaced in the digest for review; `image` is an optional page-region crop asset; not
+  rendered as native slides, inspect page images when exact formula typography matters.
 - `text_chars`, `original_text_chars`, `needs_ocr`, `ocr_used`, `ocr_engine`,
   `ocr_langs`, `ocr_dpi`, `ocr_pages_processed`, `ocr_truncated`
 - `page_images`: `[{page, path}]` — used only for the honest scanned-page fallback.
