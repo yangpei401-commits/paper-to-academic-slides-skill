@@ -65,6 +65,30 @@ def shorten(text, limit=115):
     return cut.rstrip() + "…"
 
 
+def claim_title(text, language, fallback, limit=90):
+    """Turn a supporting sentence into a short claim-style slide title.
+
+    Falls back to the section label when no defensible phrase can be extracted.
+    """
+    s = norm_ws(text)
+    if not s:
+        return fallback
+    if language == "zh":
+        s = re.sub(r"^(本文|本研究|该研究|我们)(提出|发现|表明|显示|证明|采用|通过|介绍)?[，,：:\s]*", "", s)
+        s = re.split(r"[。；；]", s)[0]
+        s = re.split(r"[，,：:]", s)[0].strip()
+        s = shorten(s, min(limit, 30))
+    else:
+        s = re.sub(r"^(the\s+)?(results?|experiments?|findings?)\s+(show|shows|indicate|indicates|suggest|suggests)\s+that\s+", "", s, flags=re.I)
+        s = re.sub(r"^(we|this paper|this study|our (?:method|approach|study|results?))\s+(propose|propose a|introduce|present|show|shows|find|finds|demonstrate|demonstrates|report|reports|develop|develops)\s+", "", s, flags=re.I)
+        s = re.split(r"[.;:]", s)[0]
+        s = re.split(r",\s+(?:compared|while|whereas|which|and)\b", s)[0].strip()
+        s = shorten(s, min(limit, 84))
+        if s and s[0].islower():
+            s = s[0].upper() + s[1:]
+    return clip_text(s, limit) if len(s) >= 8 else fallback
+
+
 def bullet_text(item):
     if isinstance(item, dict):
         return norm_ws(item.get("text", "")), int(item.get("level", 0) or 0)
@@ -188,7 +212,7 @@ def draft_plan(work_dir):
     slides = []
     # 1. Title slide.
     slides.append({
-        "id": "s1", "kind": "title", "title": clip_text(deck_title, 180), "subtitle": subtitle,
+        "id": "s1", "kind": "title", "role": "title", "title": clip_text(deck_title, 180), "subtitle": subtitle,
         "claim": clip_text(deck_title, 180), "bullets": [],
         "visual": {"type": "none"}, "notes": note_for("title", f"p.1", deck_title, "", language),
         "evidence": [{"source": paper_name, "page": 1, "section": "Title/Front matter", "locator": "p.1", "quote": clip_text(deck_title, 300), "quote_id": "title"}],
@@ -226,7 +250,7 @@ def draft_plan(work_dir):
     goal_pool = abstract_q + intro_q[:6] + body_quotes[:10]
     goal_q = [q for q in goal_pool if CLAIM_CUES.search(q.get("text", ""))] or (abstract_q[:1] or intro_q[:1] or body_quotes[:1])
 
-    def add_content_slide(sid, kind, title, bullets, evqs, extra_notes=""):
+    def add_content_slide(sid, kind, title, bullets, evqs, extra_notes="", role=None):
         clean_bullets = []
         for b in bullets[:4]:
             txt = shorten(b, bullet_limit)
@@ -239,8 +263,18 @@ def draft_plan(work_dir):
             else:
                 evs = [{"source": paper_name, "page": 1, "locator": "p.1", "quote": "", "note": "source front matter"}]
         loc = evs[0]["locator"] if evs else "paper"
+        clean_title = clip_text(title, title_limit)
+        if any(s.get("title") == clean_title for s in slides):
+            n = 2
+            while True:
+                suffix = f" ({n})" if language == "en" else f"（{n}）"
+                cand = clip_text(clean_title, max(12, title_limit - len(suffix))) + suffix
+                if all(s.get("title") != cand for s in slides):
+                    clean_title = cand
+                    break
+                n += 1
         slides.append({
-            "id": sid, "kind": kind, "title": clip_text(title, title_limit), "claim": clip_text(bullets[0] if bullets else title, 160),
+            "id": sid, "kind": kind, "role": role or kind, "title": clean_title, "claim": clip_text(bullets[0] if bullets else title, 160),
             "bullets": clean_bullets, "visual": {"type": "none"},
             "notes": "", "notes_extra": extra_notes,
             "evidence": evs, "status": "supported",
@@ -269,11 +303,26 @@ def draft_plan(work_dir):
             "deck_title": deck_title,
             "subtitle": subtitle,
             "constraints": {"slide_count": constraints.get("slide_count"), "slide_count_mode": constraints.get("slide_count_mode"), "target_slide_count": len(slides), "duration_minutes": constraints.get("duration_minutes"), "audience": constraints.get("audience")},
+            "storyline": {},
             "draft_note": "Extractive scaffold generated from actual paper text. Review/condense bullets, translate if needed, and verify every number/unit against evidence before delivery.",
             "slides": slides,
             "uncertainties": ([u for u in (["幻灯片页数未在题目中明确，按默认节奏选取。" if mode == "default" else ""] + extra_uncertainties) if u] if language == "zh" else [u for u in (["Slide count not specified; chosen from duration/default." if mode == "default" else ""] + extra_uncertainties) if u]),
             "change_log": ["Draft plan generated automatically from extraction (" + str(paper.get("name", "")) + ")."],
             "source_paper": paper_name,
+        }
+        def _story_pick(pool):
+            for q in pool or []:
+                txt = q.get("text", "")
+                if txt and len(txt) >= 20:
+                    return clip_text(shorten(txt, 180), 180)
+            return ""
+        result_num = [q for q in result_q if q.get("has_number")] or [q for q in body_quotes if q.get("has_number")]
+        plan["storyline"] = {
+            "problem": _story_pick(goal_q) or _story_pick(abstract_q[:1]),
+            "method": _story_pick(method_q) or _story_pick(abstract_q[1:2]),
+            "main_result": _story_pick(result_num),
+            "limitation": _story_pick(limit_q),
+            "takeaway": _story_pick(conclusion_q) or _story_pick(abstract_q[-1:]),
         }
         if any(s.get("status") == "uncertain" for s in slides):
             plan["uncertainties"].append("部分页面缺少明确原文局限性/边界句，已标注 uncertain，需人工核对。" if language == "zh" else "Some slides lack explicit limitation statements in the source and are marked uncertain.")
@@ -327,7 +376,8 @@ def draft_plan(work_dir):
     q_bullets = [q["text"] for q in goal_q[:2]]
     if abstract_q:
         q_bullets += [q["text"] for q in abstract_q[1:3]]
-    add_content_slide("s2", "bullets", label["question"], q_bullets[:3], goal_q[:2] or abstract_q[:1])
+    q_title = claim_title(q_bullets[0] if q_bullets else "", language, label["question"], title_limit)
+    add_content_slide("s2", "bullets", q_title, q_bullets[:3], goal_q[:2] or abstract_q[:1], role="question")
 
     # 3. Method.
     if method_q:
@@ -335,7 +385,8 @@ def draft_plan(work_dir):
     else:
         m_sel = [q for q in abstract_q[:4] if re.search(r"method|approach|we |本文|采用|通过|方法", q.get("text", ""), re.I)][:3] or abstract_q[1:3]
     if m_sel:
-        add_content_slide("s3", "bullets", label["method"], [q["text"] for q in m_sel[:3]], m_sel[:2])
+        m_title = claim_title(m_sel[0]["text"], language, label["method"], title_limit)
+        add_content_slide("s3", "bullets", m_title, [q["text"] for q in m_sel[:3]], m_sel[:2], role="method")
 
     # 4. Results figure/table slides (prefer captions with images/rows, from result-like pages).
     result_caps = [c for c in captions if c.get("image") or c.get("table_rows")]
@@ -389,7 +440,7 @@ def draft_plan(work_dir):
             bullet_texts.append(shorten(cap_short, bullet_limit))
         evs = [cap_evidence(cap, paper_name)] + [q_evidence(q, paper_name) for q in page_q[:2]]
         slides.append({
-            "id": f"s{len(slides)+1}", "kind": "figure" if cap.get("kind") == "figure" else "table",
+            "id": f"s{len(slides)+1}", "kind": "figure" if cap.get("kind") == "figure" else "table", "role": "results",
             "title": clip_text(title, title_limit), "claim": clip_text(cap.get("caption", title), 160),
             "bullets": bullet_texts[:3],
             "visual": {"type": "figure" if cap.get("kind") == "figure" else "table", "figure_id": cap.get("id"), "caption": cap.get("caption", ""), "page": cap.get("page"), "figure_type": cap.get("figure_type"), "is_quantitative": cap.get("is_quantitative")},
@@ -400,16 +451,18 @@ def draft_plan(work_dir):
     if n_results == 0:
         numq = [q for q in result_q if q.get("has_number")][:3] or [q for q in quotes if q.get("has_number")][:3]
         if numq:
-            add_content_slide(f"s{len(slides)+1}", "bullets", label["results"], [q["text"] for q in numq], numq[:2])
+            r_title = claim_title(numq[0]["text"], language, label["results"], title_limit)
+            add_content_slide(f"s{len(slides)+1}", "bullets", r_title, [q["text"] for q in numq], numq[:2], role="results")
 
     # 5. Limitations.
     if limit_q:
         lim_sel = limit_q[:2]
-        add_content_slide(f"s{len(slides)+1}", "bullets", label["limitations"], [q["text"] for q in lim_sel], lim_sel)
+        l_title = claim_title(lim_sel[0]["text"], language, label["limitations"], title_limit)
+        add_content_slide(f"s{len(slides)+1}", "bullets", l_title, [q["text"] for q in lim_sel], lim_sel, role="limitations")
     else:
         disc_q = [q for q in quotes if re.search(r"discussion|conclusion|讨论|结论", q.get("section", ""), re.I) and len(q.get("text", "")) >= 30][-2:]
         lim_slide = {
-            "id": f"s{len(slides)+1}", "kind": "bullets", "title": label["limitations"],
+            "id": f"s{len(slides)+1}", "kind": "bullets", "role": "limitations", "title": label["limitations"],
             "claim": "本文结论的适用边界（未在原文中找到明确局限性陈述）" if language == "zh" else "Scope of the reported claims (no explicit limitation sentence detected)",
             "bullets": [
                 ("仅在原文报告的数据、条件与任务范围内成立；不把相关性表述为因果。" if language == "zh" else "Claims hold within the reported data, conditions, and tasks; do not turn correlation into causation."),
@@ -427,7 +480,8 @@ def draft_plan(work_dir):
         c_sel += abstract_q[-1:]
     if len(c_sel) < 1:
         c_sel = body_quotes[-1:] or quotes[-1:]
-    add_content_slide(f"s{len(slides)+1}", "conclusion", label["conclusion"], [q["text"] for q in c_sel[:3]], c_sel[:2])
+    c_title = claim_title(c_sel[0]["text"], language, label["conclusion"], title_limit)
+    add_content_slide(f"s{len(slides)+1}", "conclusion", c_title, [q["text"] for q in c_sel[:3]], c_sel[:2], role="conclusion")
 
     # 6b. If more slides are required (exact/large target), expand with substantive
     # continuation slides from unused quotes before falling back to backup padding.
@@ -459,12 +513,12 @@ def draft_plan(work_dir):
             return min(2, len(slides))
         if kind == "method":
             for i, s in enumerate(slides):
-                if s.get("title") == label["method"]:
+                if s.get("role") == "method":
                     return i + 1
             return min(3, len(slides))
         if kind == "results":
             for i, s in enumerate(slides):
-                if s.get("title") == label["limitations"]:
+                if s.get("role") == "limitations":
                     return i
             for i, s in enumerate(slides):
                 if s.get("kind") == "conclusion":
@@ -499,7 +553,7 @@ def draft_plan(work_dir):
                 suffix = f" ({n})" if language == "en" else f"（{n}）"
                 uniq_title = clip_text(title, max(12, title_limit - len(suffix))) + suffix
             new_slide = {
-                "id": f"s{len(slides)+1}", "kind": "bullets", "title": uniq_title,
+                "id": f"s{len(slides)+1}", "kind": "bullets", "role": kind, "title": uniq_title,
                 "claim": clip_text(btexts[0], 160), "bullets": btexts, "visual": {"type": "none"},
                 "notes": "", "evidence": [q_evidence(q, paper_name) for q in cands], "status": "supported",
             }
@@ -732,9 +786,9 @@ def check_plan(plan, paper_combined, case_info):
             cjk = len(re.findall(r"[\u4e00-\u9fff]", txt))
             latin = len(re.findall(r"[A-Za-z]", txt))
             if lang_check == "zh" and cjk == 0 and latin >= 12:
-                issues.append({"severity": "warn", "code": "language_mismatch", "slide": sn, "message": "target language is zh but text looks English; translate/rewrite before delivery"})
+                issues.append({"severity": "error", "code": "language_mismatch", "slide": sn, "message": "target language is zh but text looks English; translate/rewrite before delivery"})
             elif lang_check == "en" and cjk >= 6 and cjk > latin:
-                issues.append({"severity": "warn", "code": "language_mismatch", "slide": sn, "message": "target language is en but text looks Chinese; translate/rewrite before delivery"})
+                issues.append({"severity": "error", "code": "language_mismatch", "slide": sn, "message": "target language is en but text looks Chinese; translate/rewrite before delivery"})
         if not evidence:
             issues.append({"severity": "error", "code": "missing_evidence", "slide": sn, "message": "slide has no evidence locator"})
         for e in evidence:
