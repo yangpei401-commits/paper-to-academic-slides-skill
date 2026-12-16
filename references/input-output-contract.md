@@ -55,7 +55,7 @@ slide limits). If both `case.json` and `task.md` specify a count, check
 | `preview_images` / `preview_files` | Ordered slide PNG paths (`previews/slide-01.png`, ...). |
 | `artifacts` | List of `{path, kind, description, ...}` for every deliverable. |
 | `files` / `outputs` | Relative/absolute output file manifest. |
-| `evidence_map` | Per-slide evidence entries: slide number/id, title, claim, visual, source/page/locator/quote, `quote_verified`, `page_valid`, `numeric_evidence` (token + matched quote/page/verification), notes excerpt, status and uncertainty. |
+| `evidence_map` | Per-slide evidence entries: slide number/id, title, claim, visual, source/page/locator/quote, `quote_verified`, `page_valid`, `numeric_evidence` (token + matched quote/page/verification), `bullet_evidence` (per-bullet best quote/page/score/verified), notes excerpt, status and uncertainty. |
 | `storyline` | Problem / method / main_result / limitation / takeaway summary carried from `plan.json`. |
 | `run_summary` / `run_summary.json` | Compact diagnostics: status + status_reasons, renderer/engine/is_real_office_render, audit summary, template preservation, OCR state, dependency/tool records. |
 | `slide_plan` | `{path, deck_title, language, slides: [...]}` pointing to `slide_plan.json`. |
