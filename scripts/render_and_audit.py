@@ -642,6 +642,7 @@ def audit_deck(work_dir, out_dir=None):
     non_placeholder_text_ok = True
     overlap_issues = []
     notes_repetition = []
+    notes_ref_bad = []
     slide_texts = []
     page_number_missing = []
     table_issues = []
@@ -756,6 +757,8 @@ def audit_deck(work_dir, out_dir=None):
                 overlap_ratio = len(page_words & note_words) / max(1, len(page_words))
                 if overlap_ratio > 0.82:
                     notes_repetition.append({"slide": sn, "overlap_ratio": round(overlap_ratio, 2)})
+            if not re.search(r"(p\.\s*\d|page\s*\d|第?\s*\d+\s*页|fig\.?|figure|table|图|表|section|章节|evidence|证据|原文|source)", notes_text, re.I):
+                notes_ref_bad.append(sn)
         else:
             notes_issues.append({"slide": sn, "issue": "missing_or_short_notes"})
     add("all_slides_have_notes", notes_ok_count == n_slides and n_slides > 0, "fail", f"{notes_ok_count}/{n_slides} slides have substantive notes")
@@ -765,8 +768,24 @@ def audit_deck(work_dir, out_dir=None):
     add("minimum_font_size", len(min_font_warn) == 0, "warn", f"{len(min_font_warn)} text shapes below 9pt" + (f" e.g. {min_font_warn[:3]}" if min_font_warn else ""))
     add("text_shapes_no_overlap", len(overlap_issues) == 0, "warn", f"{len(overlap_issues)} overlapping text shapes" + (f" e.g. {overlap_issues[:3]}" if overlap_issues else ""))
     add("notes_not_repetitive", len(notes_repetition) == 0, "warn", f"{len(notes_repetition)} slides whose notes largely repeat slide text" + (f" e.g. {notes_repetition[:3]}" if notes_repetition else ""))
+    add("notes_reference_evidence", len(notes_ref_bad) == 0, "warn", f"notes without a page/figure/table/evidence reference on slides {notes_ref_bad[:8]}" if notes_ref_bad else "notes reference source evidence or locators")
     add("footer_page_number_consistency", (len(page_number_missing) == 0) if footer_expected else True, "warn" if footer_expected else "info", f"missing page numbers on slides {page_number_missing}" if page_number_missing else ("page numbers/footers present" if footer_expected else "no footer/page-number expectation detected"))
     add("table_structure_valid", len(table_issues) == 0, "warn", f"{len(table_issues)} tables with <2 rows/cols" + (f" e.g. {table_issues[:3]}" if table_issues else ""))
+    # Language check against the task language (the plan was already checked pre-build;
+    # this catches a deck whose slide text remained in the paper's language).
+    target_lang = plan.get("language") or constraints.get("language") or "en"
+    language_bad = []
+    for i, sl in enumerate(plan_slides):
+        txt = " ".join([sl.get("title", "")] + [b if isinstance(b, str) else b.get("text", "") for b in (sl.get("bullets") or [])])
+        if len(txt.strip()) < 10:
+            continue
+        cjk = len(re.findall(r"[\u4e00-\u9fff]", txt))
+        latin = len(re.findall(r"[A-Za-z]", txt))
+        if target_lang == "zh" and cjk == 0 and latin >= 12:
+            language_bad.append(i + 1)
+        elif target_lang == "en" and cjk >= 6 and cjk > latin:
+            language_bad.append(i + 1)
+    add("language_matches_task", len(language_bad) == 0, "warn", f"slides {language_bad[:8]} do not look like target language '{target_lang}'" if language_bad else f"slide text matches target language '{target_lang}'")
 
     # Evidence/plan-level checks.
     for i, sl in enumerate(plan_slides):
@@ -1172,6 +1191,7 @@ def assemble_result(work_dir, out_dir):
         "language": plan.get("language"),
         "slide_count": len(plan.get("slides", [])),
         "deleted_or_skipped_pages": [],
+        "storyline": plan.get("storyline") or {},
         "slides": slide_entries,
         "key_message": " ".join([s.get("claim", "") for s in plan.get("slides", [])[:4]])[:600],
     }
@@ -1241,6 +1261,37 @@ def assemble_result(work_dir, out_dir):
         if status_reasons:
             status = "partial"
 
+    run_summary = {
+        "schema": "paperdeck/run-summary/v1",
+        "case_id": case_info.get("case_id") or "case",
+        "status": status,
+        "status_reasons": status_reasons,
+        "constraints": {k: case_info.get("constraints", {}).get(k) for k in ("language", "slide_count", "slide_count_mode", "duration_minutes")},
+        "render": {
+            "status": render_record.get("status"),
+            "engine": render_record.get("engine"),
+            "is_real_office_render": render_record.get("is_real_office_render"),
+            "warnings": (render_record.get("warnings") or [])[:12],
+            "limitations": (render_record.get("limitations") or [])[:12],
+        },
+        "audit": {"status": audit.get("status"), "summary": audit.get("summary")},
+        "template": {
+            "template_parts_preserved": template_record.get("template_parts_preserved"),
+            "changed_protected_parts": template_record.get("changed_protected_parts"),
+            "base_selection_reason": template_record.get("base_selection_reason"),
+            "template_failed": template_record.get("template_failed"),
+        },
+        "paper": {
+            "pages": paper.get("pages"), "engine": paper.get("engine"),
+            "ocr_used": paper.get("ocr_used"), "needs_ocr": paper.get("needs_ocr"),
+        },
+        "dependency_status": case_info.get("dependency_status") or {},
+        "local_tools": case_info.get("local_tools") or {},
+        "contract_fields": {"expected": len(contract_fields), "unresolved": 0},
+    }
+    write_json(out_dir / "run_summary.json", run_summary)
+    artifacts.append(artifact_entry("run_summary", out_dir / "run_summary.json", "json", "run_summary", "Compact per-case run diagnostics (status, renderer, audit, template, dependencies)"))
+
     result = {
         "schema": "paper-to-academic-slides/result/v1",
         "case_id": case_info.get("case_id") or "case",
@@ -1271,6 +1322,7 @@ def assemble_result(work_dir, out_dir):
         "rendering": render_record,
         "template_record": template_record,
         "audit": {"status": audit.get("status"), "summary": audit.get("summary"), "report_json": str(out_dir / "audit_report.json"), "report_md": str(out_dir / "audit_report.md")},
+        "storyline": plan.get("storyline") or {},
         "versions": versions,
         "slide_count": len(plan.get("slides", [])),
         "title": plan.get("deck_title"),
@@ -1280,6 +1332,8 @@ def assemble_result(work_dir, out_dir):
         "contract_fields_unresolved": [],
         "contract_paths_created": contract_path_map,
         "status_reasons": status_reasons,
+        "run_summary": run_summary,
+        "run_summary_path": str(out_dir / "run_summary.json"),
         "run_log": str(work_dir / "pipeline_status.json") if (work_dir / "pipeline_status.json").exists() else "",
         "output_dir": str(out_dir),
     }
@@ -1312,6 +1366,7 @@ def assemble_result(work_dir, out_dir):
         "uncertainty": uncertainties, "uncertainties": uncertainties, "limitations": limitations,
         "uncertainties_and_limitations": uncertainties + limitations,
         "change_log": change_log, "changes": change_log, "revision_log": change_log, "revision_history": change_log,
+        "storyline": plan.get("storyline") or {}, "narrative": plan.get("storyline") or {},
         "render_record": render_record, "rendering": render_record, "render_log": render_record,
         "template_record": template_record, "template": template_record,
         "versions": versions, "version_record": versions, "runtime_versions": versions,
@@ -1394,9 +1449,32 @@ def assemble_result(work_dir, out_dir):
     result["contract_fields_present"] = sorted(set(contract_fields))
     result["contract_fields_inferred"] = inferred
     result["contract_fields_unresolved"] = unresolved
+    contract_path_checks = [{
+        "contract_path": relp, "path": target, "exists": Path(target).exists(),
+    } for relp, target in contract_path_map.items()]
+    result["contract_validation"] = {
+        "expected_fields": contract_fields,
+        "present_fields": result["contract_fields_present"],
+        "inferred_fields": inferred,
+        "unresolved_fields": unresolved,
+        "contract_paths": contract_path_checks,
+        "all_contract_paths_exist": all(x["exists"] for x in contract_path_checks) if contract_path_checks else True,
+    }
     if unresolved and result.get("status") == "success":
         result["status"] = "partial"
         result["status_reasons"] = list(result.get("status_reasons") or []) + ["contract_fields_unresolved"]
+    if result.get("status") != run_summary.get("status") or unresolved:
+        run_summary["status"] = result.get("status")
+        run_summary["status_reasons"] = result.get("status_reasons") or []
+        run_summary["contract_fields"]["unresolved"] = len(unresolved)
+        write_json(out_dir / "run_summary.json", run_summary)
+        result["run_summary"] = run_summary
+        for idx, a in enumerate(artifacts):
+            if a.get("id") == "run_summary":
+                artifacts[idx] = artifact_entry("run_summary", out_dir / "run_summary.json", "json", "run_summary", "Compact per-case run diagnostics (status, renderer, audit, template, dependencies)")
+                break
+        result["artifacts"] = artifacts
+        result["files"] = {a["id"]: a["path"] for a in artifacts}
     if contract is not None:
         result["output_contract_echo"] = contract
     write_json(out_dir / "result.json", result)
