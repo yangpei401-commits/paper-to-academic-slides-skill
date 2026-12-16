@@ -20,6 +20,13 @@ run `plan_deck.py normalize --work <work> --fix-count` and `plan_deck.py check`.
     "duration_minutes": 10,
     "audience": "undergraduate research seminar"
   },
+  "storyline": {
+    "problem": "one-sentence problem from the paper",
+    "method": "one-sentence method",
+    "main_result": "main quantitative result with comparison/condition",
+    "limitation": "reported scope/limitation",
+    "takeaway": "closing takeaway"
+  },
   "draft_note": "Extractive scaffold ...",
   "slides": [ /* see below */ ],
   "uncertainties": ["..."],
@@ -38,6 +45,7 @@ is updated to the final slide count.
 | --- | --- | --- | --- |
 | `id` | string | yes (auto) | Normalized to `s1`, `s2`, ... by `normalize`/`finish`. |
 | `kind` | string | yes | `title`, `bullets`, `figure`, `table`, `conclusion`, `section`. |
+| `role` | string | no | Drafting role (`question`, `method`, `results`, `limitations`, `conclusion`); used for expansion insertion order and ignored by the builder. |
 | `title` | string | yes | Concise slide title; 2–14 words English or ~4–24 CJK chars. |
 | `claim` | string | yes | One-sentence takeaway supported by `evidence`. |
 | `bullets` | array | yes | Strings or `{"text": "...", "level": 0}`; typically 2–4 bullets, condensed. |
