@@ -111,7 +111,7 @@ warnings, limitations, and a content hash of the PPTX.
 
 ## Audit checks (`render_and_audit.py audit`)
 
-The audit reads the actual output PPTX (not the plan) and produces 25 checks:
+The audit reads the actual output PPTX (not the plan) and produces 27 checks:
 
 1. `deck_exists_and_opens` — python-pptx opens the file.
 2. `slide_count_matches_plan` — slide count equals plan length.
