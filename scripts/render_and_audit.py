@@ -785,7 +785,7 @@ def audit_deck(work_dir, out_dir=None):
             language_bad.append(i + 1)
         elif target_lang == "en" and cjk >= 6 and cjk > latin:
             language_bad.append(i + 1)
-    add("language_matches_task", len(language_bad) == 0, "warn", f"slides {language_bad[:8]} do not look like target language '{target_lang}'" if language_bad else f"slide text matches target language '{target_lang}'")
+    add("language_matches_task", len(language_bad) == 0, "fail", f"slides {language_bad[:8]} do not look like target language '{target_lang}'" if language_bad else f"slide text matches target language '{target_lang}'")
 
     # Evidence/plan-level checks.
     for i, sl in enumerate(plan_slides):
@@ -906,6 +906,8 @@ def audit_deck(work_dir, out_dir=None):
         status = "failed"
     evidence_map = []
     paper_quotes = paper.get("quotes") or []
+    def _evidence_tokens(text):
+        return set(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", str(text or "").lower()))
     for i, sl in enumerate(plan_slides):
         evs = []
         for e in sl.get("evidence") or []:
@@ -936,10 +938,47 @@ def audit_deck(work_dir, out_dir=None):
                 "locator": (f"p.{hit.get('page')}" if hit else None),
                 "source_quote": clip_text(hit.get("text", ""), 220) if hit else None,
             })
+        # Bullet-level evidence: align every bullet to the best supporting quote,
+        # preferring the slide's declared evidence.
+        bullet_evidence = []
+        bullet_candidates = []
+        for e in evs:
+            if e.get("quote"):
+                bullet_candidates.append({"quote": e.get("quote"), "quote_id": e.get("quote_id"), "page": e.get("page"), "locator": e.get("locator"), "declared": True})
+        for q in paper_quotes:
+            bullet_candidates.append({"quote": q.get("text", ""), "quote_id": q.get("id"), "page": q.get("page"), "locator": f"p.{q.get('page')}", "declared": False})
+        for bi, b in enumerate(sl.get("bullets") or []):
+            bt = b if isinstance(b, str) else b.get("text", "")
+            btoks = _evidence_tokens(bt)
+            best = None
+            best_score = 0.0
+            for cand in bullet_candidates:
+                qt = cand.get("quote", "")
+                if not qt:
+                    continue
+                qtoks = _evidence_tokens(qt)
+                if not btoks or not qtoks:
+                    continue
+                overlap = len(btoks & qtoks) / max(1, min(len(btoks), 14))
+                exact = norm_for_match(bt) in norm_for_match(qt) or norm_for_match(qt) in norm_for_match(bt)
+                numeric_match = any(norm_for_match(m.group(1)) in norm_for_match(qt) for m in NUMERIC_UNIT_RE.finditer(bt))
+                score = overlap + (0.4 if exact else 0.0) + (0.25 if numeric_match else 0.0) + (0.15 if cand.get("declared") else 0.0)
+                if score > best_score:
+                    best_score = score
+                    best = cand
+            if best:
+                bullet_evidence.append({
+                    "bullet_index": bi, "text": clip_text(bt, 240),
+                    "quote_id": best.get("quote_id"), "page": best.get("page"), "locator": best.get("locator"),
+                    "verified": bool(best_score >= 0.42), "score": round(best_score, 2),
+                    "source_quote": clip_text(best.get("quote", ""), 220),
+                })
+            else:
+                bullet_evidence.append({"bullet_index": bi, "text": clip_text(bt, 240), "verified": False, "score": 0.0})
         evidence_map.append({
             "slide": i + 1, "slide_id": sl.get("id"), "title": sl.get("title"), "claim": sl.get("claim"),
             "visual": sl.get("visual"), "status": sl.get("status", "supported"),
-            "evidence": evs, "numeric_evidence": numeric_evidence,
+            "evidence": evs, "numeric_evidence": numeric_evidence, "bullet_evidence": bullet_evidence,
             "notes_excerpt": clip_text(sl.get("notes", ""), 300),
         })
     write_json(work_dir / "evidence_map.json", evidence_map)
@@ -1258,6 +1297,9 @@ def assemble_result(work_dir, out_dir):
             status_reasons.append("sparse_pdf_text_layer")
         if template_record.get("template_failed"):
             status_reasons.append("template_open_failed")
+        lang_check = next((c for c in (audit.get("checks") or []) if c.get("id") == "language_matches_task" and not c.get("passed")), None)
+        if lang_check:
+            status_reasons.append("language_mismatch")
         if status_reasons:
             status = "partial"
 
