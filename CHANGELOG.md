@@ -6,6 +6,9 @@
 - Finalize writes `run_summary.json` (status/status_reasons, renderer, audit, template, paper, contract diagnostics) and `contract_validation` in `result.json`.
 - `.potx` template conversion fallback added to compatibility handling.
 - `evidence_map.json` numeric evidence and audit checks remain aligned with the new 27-check report.
+- `evidence_map.json` now adds `bullet_evidence`: each bullet is aligned to its best supporting quote (`quote_id`, page, locator, overlap score, verified flag).
+- `language_matches_task` is now a `fail` check; untranslated decks become `status=partial` with `status_reasons` containing `language_mismatch`.
+- Equation-like blocks now also get page-region image assets (`paper.json.equations[].image`) for optional visual use; captions/digest record the asset path.
 
 ## 1.1.0
 - Added explicit target-language checks (`language_mismatch`) in `plan_deck.py check`.
