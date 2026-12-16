@@ -860,7 +860,7 @@ def open_presentation_compat(Presentation, path, work_dir, warnings):
     try:
         return Presentation(str(p))
     except Exception as first_exc:
-        if p.suffix.lower() in (".ppt", ".odp", ".pot"):
+        if p.suffix.lower() in (".ppt", ".odp", ".pot", ".potx"):
             exe = shutil.which("soffice") or shutil.which("libreoffice")
             if exe:
                 conv_dir = ensure_dir(Path(work_dir) / "_compat")
