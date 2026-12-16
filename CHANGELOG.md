@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+- Draft planner produces claim-style slide titles from supporting quotes (section labels remain fallback), adds explicit slide `role`, unique-title disambiguation, and a structured `storyline` (`problem`/`method`/`main_result`/`limitation`/`takeaway`) in plan and result.
+- Language mismatch is now a `plan_deck.py check` error; audit adds `language_matches_task` and `notes_reference_evidence` (27 checks total).
+- Finalize writes `run_summary.json` (status/status_reasons, renderer, audit, template, paper, contract diagnostics) and `contract_validation` in `result.json`.
+- `.potx` template conversion fallback added to compatibility handling.
+- `evidence_map.json` numeric evidence and audit checks remain aligned with the new 27-check report.
+
 ## 1.1.0
 - Added explicit target-language checks (`language_mismatch`) in `plan_deck.py check`.
 - Improved automatic slide expansion order: continuation slides are inserted beside their section instead of appended after the conclusion.
@@ -7,7 +14,7 @@
 - Added render adapters/probes for environment tools (`office-renderer`, `pdf-render-tool`, `pdf-text-tool`, `ocr-tool`, `font-discovery`), bounded command timeouts, and richer render records.
 - OCR is bounded by page/time budgets (`PAPERDECK_MAX_OCR_PAGES`, `PAPERDECK_MAX_OCR_SECONDS`) and can fall back to `ocr-tool`; PDF text fallback can use `pdf-text-tool`.
 - Dependency status is recorded during inspection; the pipeline fails early with an explicit message if python-pptx is missing.
-- Audit expanded with text-overlap, notes-repetition, footer/page-number, table-structure, system-font-availability, schematic-vs-data, and rendered-text-consistency checks (25 checks total).
+- Audit expanded with text-overlap, notes-repetition, footer/page-number, table-structure, system-font-availability, schematic-vs-data, and rendered-text-consistency checks (25 checks total in this release; 27 in 1.2.0).
 - OCR now marks result status `partial` consistently with the documented contract; status reasons are recorded; unresolved contract fields also force `partial`.
 - Contract mapping has broader aliases and conservative value-shape adaptation for list/dict examples.
 - Failure handling preserves an already built editable deck/PDF/previews as a partial deliverable.
