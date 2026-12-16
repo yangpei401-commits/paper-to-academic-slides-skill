@@ -740,6 +740,33 @@ def extract_pdf(pdf_path, work_dir, fitz_mod=None):
                     q["limit_cue"] = True
                 quotes.append(q)
 
+    # Render equation-like blocks as page-region images (optional visual asset;
+    # the text remains in paper.json for quoting/verification).
+    if result.get("equations") and fitz_mod is not None and pdf_path.exists():
+        try:
+            edoc = fitz_mod.open(str(pdf_path))
+            if edoc.needs_pass:
+                edoc.authenticate("")
+            for ei, eq in enumerate(result.get("equations", []), start=1):
+                try:
+                    pg = int(eq.get("page", 1))
+                    bb = eq.get("bbox") or [0, 0, 0, 0]
+                    if pg < 1 or pg > len(edoc) or len(bb) != 4:
+                        continue
+                    x0, y0, x1, y1 = [float(x) for x in bb]
+                    if x1 - x0 < 4 or y1 - y0 < 4:
+                        continue
+                    clip = fitz_mod.Rect(max(0, x0 - 4), max(0, y0 - 4), x1 + 4, y1 + 4)
+                    pix = edoc[pg - 1].get_pixmap(clip=clip, matrix=fitz_mod.Matrix(2, 2))
+                    out_img = assets_dir / f"{stem}_p{pg}_eq{ei}.png"
+                    pix.save(str(out_img))
+                    eq["image"] = str(out_img)
+                except Exception:
+                    pass
+            edoc.close()
+        except Exception as exc:
+            warnings.append(f"equation region render failed: {exc}")
+
     # Link quotes after captions back to section titles where possible is already recorded.
     result["sections"] = sections
     result["captions"] = captions
@@ -799,9 +826,10 @@ def build_digest(papers, constraints, max_chars=42000):
             lines.append(f"- `{c['id']}` | p.{c['page']} | {c['label']} | {img_note}{rows_note} | {clip_text(c['caption'], 420)}")
         lines.append("")
         if p.get("equations"):
-            lines.append("### Equation-like blocks (text/LaTeX only; inspect page images for authoritative rendering)")
+            lines.append("### Equation-like blocks (text/LaTeX + page-region image asset; inspect image for exact typography)")
             for eq in p.get("equations", [])[:15]:
-                lines.append(f"- p.{eq['page']} b{eq['block_index']}: {clip_text(eq['text'], 220)}")
+                img_note = f" image={Path(eq.get('image')).name}" if eq.get("image") else ""
+                lines.append(f"- p.{eq['page']} b{eq['block_index']}{img_note}: {clip_text(eq['text'], 220)}")
             lines.append("")
         # Key numeric sentences
         numeric = [q for q in p.get("quotes", []) if q.get("has_number") and q.get("kind") == "body" and len(q["text"]) <= 500]
