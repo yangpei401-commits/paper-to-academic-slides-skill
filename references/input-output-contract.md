@@ -56,6 +56,8 @@ slide limits). If both `case.json` and `task.md` specify a count, check
 | `artifacts` | List of `{path, kind, description, ...}` for every deliverable. |
 | `files` / `outputs` | Relative/absolute output file manifest. |
 | `evidence_map` | Per-slide evidence entries: slide number/id, title, claim, visual, source/page/locator/quote, `quote_verified`, `page_valid`, `numeric_evidence` (token + matched quote/page/verification), notes excerpt, status and uncertainty. |
+| `storyline` | Problem / method / main_result / limitation / takeaway summary carried from `plan.json`. |
+| `run_summary` / `run_summary.json` | Compact diagnostics: status + status_reasons, renderer/engine/is_real_office_render, audit summary, template preservation, OCR state, dependency/tool records. |
 | `slide_plan` | `{path, deck_title, language, slides: [...]}` pointing to `slide_plan.json`. |
 | `sources` | Input source records: id, path, sha256, size, pages, kind. |
 | `uncertainty` / `uncertainties` | List of honest uncertainties (fallback render, OCR numbers, inferred contract fields, etc.). |
@@ -67,6 +69,7 @@ slide limits). If both `case.json` and `task.md` specify a count, check
 | `versions` | Python and library versions, skill version. |
 | Contract fields | Every name in `contract_fields` is added at the top level. Aliases cover common names (`editable_deck`, `preview_images`, `evidence_map`, `slide_plan`, `sources`, `uncertainty`, `limitations`, `change_log`, `render_record`, `outputs`, etc.). Unknown names are inferred by name cues or filled with `main_result`; `contract_fields_inferred` and `contract_fields_unresolved` record which. |
 | `contract_paths_created` | Map of contract-declared relative path → actual written path. |
+| `contract_validation` | Expected/present/inferred/unresolved fields and existence check for every contract-declared path. |
 | `output_contract_echo` | Raw contract echoed for traceability when present. |
 
 ### Nested contract paths
