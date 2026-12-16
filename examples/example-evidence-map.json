@@ -1,0 +1,33 @@
+{
+  "_note": "Synthetic example of evidence_map.json; not from a real paper.",
+  "slide": 2,
+  "slide_id": "s2",
+  "title": "Accuracy improves from 62.0% to 88.0%",
+  "claim": "The synthetic method improves test accuracy over the baseline.",
+  "visual": {"type": "figure", "figure_id": "fig1", "page": 3},
+  "status": "supported",
+  "evidence": [
+    {
+      "source": "paper.pdf",
+      "page": 3,
+      "locator": "p.3 Fig. 1",
+      "quote": "Fig. 1. Classification accuracy on the synthetic DemoSpec test set.",
+      "quote_id": "caption:fig1",
+      "quote_verified": true,
+      "page_valid": true
+    }
+  ],
+  "numeric_evidence": [
+    {
+      "token": "88.0 %",
+      "number": "88.0",
+      "unit": "%",
+      "verified": true,
+      "quote_id": "p3_b4_s1",
+      "page": 3,
+      "locator": "p.3",
+      "source_quote": "The synthetic method achieves 88.0% accuracy on the DemoSpec test set."
+    }
+  ],
+  "notes_excerpt": "Evidence: p.3 Fig. 1. Name the comparison group and point to the supporting sentence."
+}
