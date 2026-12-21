@@ -208,6 +208,8 @@ footer/page-number consistency; table structure; theme fonts rendered/available;
 preview files; PDF page count; real Office render; blank slides; image aspect ratio;
 rendered PDF text matching planned titles; schematic figures not presented as
 quantitative data; slide text matches target language. The audit result is `success` only when there are zero `fail` checks.
+Language mismatch is a warning by default; set `PAPERDECK_STRICT_LANGUAGE=1` to
+make it a fail check when a strictly same-language deck is required.
 
 After auditing, read `$WORK/audit_report.md` and `$WORK/plan_issues.json`:
 
@@ -305,4 +307,4 @@ manifest/change log, and mention it in `main_result`.
 - `README.md` — public-facing overview and quick run.
 - `SUBMISSION.md` — task/work/effect statement and verified local test summary.
 - `requirements.txt` — Python/system dependency declaration.
-- `CHANGELOG.md` — version history (current 1.2.0).
+- `CHANGELOG.md` — version history (current 1.2.1).
