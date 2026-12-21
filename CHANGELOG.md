@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+- Restored compatibility of `language_matches_task` to a warning by default; make it a `fail` only when `PAPERDECK_STRICT_LANGUAGE=1`. This avoids turning partially translated cross-language decks into `partial` automatically.
+- Claim-style slide titles now require a clean, complete, short phrase (no ellipsis or mid-clause truncation); otherwise the draft falls back to stable section labels.
+- Relaxed `notes_reference_evidence` matching to accept natural evidence references (paper/study/data/result/author/引用), reducing false warnings.
+
 ## 1.2.0
 - Draft planner produces claim-style slide titles from supporting quotes (section labels remain fallback), adds explicit slide `role`, unique-title disambiguation, and a structured `storyline` (`problem`/`method`/`main_result`/`limitation`/`takeaway`) in plan and result.
 - Language mismatch is now a `plan_deck.py check` error; audit adds `language_matches_task` and `notes_reference_evidence` (27 checks total).
