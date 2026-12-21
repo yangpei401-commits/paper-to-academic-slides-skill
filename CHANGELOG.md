@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.2
+- `plan_summary.md` adds a `Translation todo` section listing slides/fields that still look like the source language (without changing status semantics; language check remains a warning by default).
+- Storyline `problem` now prefers the Introduction/background quote before abstract/goal text.
+- Render adapter probes `PAPERDECK_OFFICE_RENDERER`/`OFFICE_RENDERER_BIN`, tries additional helper CLI variants (`--output-dir`, subcommand forms), records `renderer_probe`, and bounds helper attempts to 240s.
+- `run_summary.json` now includes failed audit checks, audit warnings, renderer probe/version/pages/preview counts and helper command count for faster partial diagnosis.
+- No new fail checks and no output-contract shape changes in this release.
+
 ## 1.2.1
 - Restored compatibility of `language_matches_task` to a warning by default; make it a `fail` only when `PAPERDECK_STRICT_LANGUAGE=1`. This avoids turning partially translated cross-language decks into `partial` automatically.
 - Claim-style slide titles now require a clean, complete, short phrase (no ellipsis or mid-clause truncation); otherwise the draft falls back to stable section labels.
