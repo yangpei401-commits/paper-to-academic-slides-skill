@@ -309,3 +309,4 @@ manifest/change log, and mention it in `main_result`.
 - `SUBMISSION.md` — task/work/effect statement and verified local test summary.
 - `requirements.txt` — Python/system dependency declaration.
 - `CHANGELOG.md` — version history (current 1.2.2).
+- `references/local-validation.md` — synthetic regression matrix and local environment caveats.
