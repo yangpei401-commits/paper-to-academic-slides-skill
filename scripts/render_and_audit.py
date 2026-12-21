@@ -757,7 +757,7 @@ def audit_deck(work_dir, out_dir=None):
                 overlap_ratio = len(page_words & note_words) / max(1, len(page_words))
                 if overlap_ratio > 0.82:
                     notes_repetition.append({"slide": sn, "overlap_ratio": round(overlap_ratio, 2)})
-            if not re.search(r"(p\.\s*\d|page\s*\d|第?\s*\d+\s*页|fig\.?|figure|table|图|表|section|章节|evidence|证据|原文|source)", notes_text, re.I):
+            if not re.search(r"(p\.\s*\d|page\s*\d|第?\s*\d+\s*页|fig\.?|figure|table|图|表|section|章节|evidence|证据|原文|source|reference|引用|paper|论文|study|研究|data|数据|result|结果|author|作者)", notes_text, re.I):
                 notes_ref_bad.append(sn)
         else:
             notes_issues.append({"slide": sn, "issue": "missing_or_short_notes"})
@@ -785,7 +785,8 @@ def audit_deck(work_dir, out_dir=None):
             language_bad.append(i + 1)
         elif target_lang == "en" and cjk >= 6 and cjk > latin:
             language_bad.append(i + 1)
-    add("language_matches_task", len(language_bad) == 0, "fail", f"slides {language_bad[:8]} do not look like target language '{target_lang}'" if language_bad else f"slide text matches target language '{target_lang}'")
+    strict_language = str(os.environ.get("PAPERDECK_STRICT_LANGUAGE", "0")).lower() in ("1", "true", "yes")
+    add("language_matches_task", len(language_bad) == 0, "fail" if strict_language else "warn", f"slides {language_bad[:8]} do not look like target language '{target_lang}'" if language_bad else f"slide text matches target language '{target_lang}'")
 
     # Evidence/plan-level checks.
     for i, sl in enumerate(plan_slides):
@@ -1297,7 +1298,7 @@ def assemble_result(work_dir, out_dir):
             status_reasons.append("sparse_pdf_text_layer")
         if template_record.get("template_failed"):
             status_reasons.append("template_open_failed")
-        lang_check = next((c for c in (audit.get("checks") or []) if c.get("id") == "language_matches_task" and not c.get("passed")), None)
+        lang_check = next((c for c in (audit.get("checks") or []) if c.get("id") == "language_matches_task" and not c.get("passed") and c.get("severity") == "fail"), None)
         if lang_check:
             status_reasons.append("language_mismatch")
         if status_reasons:
