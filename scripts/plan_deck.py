@@ -68,25 +68,44 @@ def shorten(text, limit=115):
 def claim_title(text, language, fallback, limit=90):
     """Turn a supporting sentence into a short claim-style slide title.
 
-    Falls back to the section label when no defensible phrase can be extracted.
+    Only returns a claim title when it can be made clean, complete, and short;
+    otherwise falls back to the stable section label. Never emits an ellipsis
+    title (long truncated claims look awkward in the actual deck).
     """
     s = norm_ws(text)
     if not s:
         return fallback
+    max_len = min(limit, 24 if language == "zh" else 60)
     if language == "zh":
         s = re.sub(r"^(本文|本研究|该研究|我们)(提出|发现|表明|显示|证明|采用|通过|介绍)?[，,：:\s]*", "", s)
         s = re.split(r"[。；；]", s)[0]
-        s = re.split(r"[，,：:]", s)[0].strip()
-        s = shorten(s, min(limit, 30))
+        for sep in ("，", ",", "：", ":"):
+            if sep in s:
+                head = s.split(sep)[0].strip()
+                if len(head) >= 8:
+                    s = head
+                break
     else:
         s = re.sub(r"^(the\s+)?(results?|experiments?|findings?)\s+(show|shows|indicate|indicates|suggest|suggests)\s+that\s+", "", s, flags=re.I)
         s = re.sub(r"^(we|this paper|this study|our (?:method|approach|study|results?))\s+(propose|propose a|introduce|present|show|shows|find|finds|demonstrate|demonstrates|report|reports|develop|develops)\s+", "", s, flags=re.I)
-        s = re.split(r"[.;:]", s)[0]
+        s = re.split(r"[.;:]", s)[0].strip()
         s = re.split(r",\s+(?:compared|while|whereas|which|and)\b", s)[0].strip()
-        s = shorten(s, min(limit, 84))
-        if s and s[0].islower():
-            s = s[0].upper() + s[1:]
-    return clip_text(s, limit) if len(s) >= 8 else fallback
+    s = s.strip(" .,;:，。；：")
+    if len(s) > max_len:
+        # Try a clean clause boundary, but never cut mid-clause.
+        cut = s[:max_len]
+        for sep in (", ", "，", ": ", "：", " - "):
+            idx = cut.rfind(sep)
+            if idx >= (10 if language == "zh" else 20):
+                s = cut[:idx].strip(" .,;:，。；：")
+                break
+        else:
+            return fallback
+    if language == "en" and s and s[0].islower():
+        s = s[0].upper() + s[1:]
+    if len(s) < (4 if language == "zh" else 12) or "…" in s or "..." in s:
+        return fallback
+    return clip_text(s, limit)
 
 
 def bullet_text(item):
