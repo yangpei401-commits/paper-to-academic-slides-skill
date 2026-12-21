@@ -12,7 +12,8 @@ speaker notes, rendered previews, and a contract-complete `result.json`.
 - [`SUBMISSION.md`](SUBMISSION.md) — task understanding, work description, verified
   local test summary, limits, and usage.
 - [`references/`](references/) — input/output contract, extraction/evidence rules,
-  `plan.json` schema, template/render contract, quality checklist, troubleshooting.
+  `plan.json` schema, template/render contract, quality checklist, troubleshooting,
+  and local validation record.
 - [`examples/`](examples/) — synthetic minimal case/task/plan examples (explicitly
   labeled; not hidden evaluation cases).
 - [`requirements.txt`](requirements.txt) — dependency and system-tool declaration.
