@@ -15,7 +15,7 @@ import unicodedata
 import zipfile
 from pathlib import Path
 
-SKILL_VERSION = "1.2.0"
+SKILL_VERSION = "1.2.1"
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 
 TEXT_EXTS = {".md", ".txt", ".json", ".yaml", ".yml", ".csv", ".tsv", ".tex", ".bib", ".html", ".htm", ".xml", ".rst"}
