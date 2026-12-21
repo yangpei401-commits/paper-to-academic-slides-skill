@@ -43,5 +43,5 @@
     "all_contract_paths_exist": true
   },
   "contract_paths_created": {},
-  "versions": {"skill": "1.2.0"}
+  "versions": {"skill": "1.2.1"}
 }
