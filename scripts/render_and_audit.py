@@ -116,7 +116,7 @@ def font_inventory():
 def find_office_renderer(case_info=None):
     """Return (kind, path_or_cmd, version)."""
     candidates = []
-    for env_name in ("PAPERDECK_SOFFICE", "SOFFICE_BIN", "LIBREOFFICE_BIN", "OFFICE_RENDERER"):
+    for env_name in ("PAPERDECK_SOFFICE", "PAPERDECK_OFFICE_RENDERER", "SOFFICE_BIN", "LIBREOFFICE_BIN", "OFFICE_RENDERER", "OFFICE_RENDERER_BIN"):
         ev = os.environ.get(env_name)
         if ev:
             if Path(ev).exists():
@@ -346,6 +346,7 @@ def render_deck(work_dir, out_dir=None, dpi=120):
     except Exception:
         pass
     kind, exe, version = find_office_renderer(case_info)
+    record["renderer_probe"] = {"kind": kind, "executable": exe, "version": version}
     pdf = None
     warn = []
     if kind == "soffice" and exe:
@@ -366,14 +367,23 @@ def render_deck(work_dir, out_dir=None, dpi=120):
             [exe, str(pptx), "--out", str(pdf_target)],
             [exe, "--input", str(pptx), "--output", str(pdf_target)],
             [exe, "--input", str(pptx), "--output", str(pdf_target), "--format", "pdf"],
+            [exe, "--input", str(pptx), "--outdir", str(out_dir)],
+            [exe, "--input", str(pptx), "--output-dir", str(out_dir), "--format", "pdf"],
             [exe, str(pptx), "--outdir", str(out_dir)],
+            [exe, str(pptx), "--output-dir", str(out_dir)],
             [exe, str(pptx), "-o", str(pdf_target)],
             [exe, "--pptx", str(pptx), "--pdf", str(pdf_target)],
             [exe, "render", str(pptx), "--out", str(pdf_target)],
+            [exe, "render", str(pptx), "--outdir", str(out_dir)],
             [exe, "convert", str(pptx), "--output", str(pdf_target)],
+            [exe, "convert", str(pptx), "--outdir", str(out_dir)],
+            [exe, "pptx2pdf", str(pptx), str(pdf_target)],
         ]
         started_at = time.time()
         for cmd in variants:
+            if time.time() - started_at > 240:
+                warn.append("office helper attempts stopped after 240s budget")
+                break
             proc, err = run_capture(cmd, timeout=180)
             record["helper_commands"].append({"cmd": [str(x) for x in cmd], "returncode": getattr(proc, "returncode", None), "error": err})
             warn.append(f"office helper '{Path(exe).name}' {cmd[1:]} returncode={getattr(proc, 'returncode', None)} err={err or ''}"[:400])
@@ -1313,11 +1323,21 @@ def assemble_result(work_dir, out_dir):
         "render": {
             "status": render_record.get("status"),
             "engine": render_record.get("engine"),
+            "engine_version": render_record.get("engine_version"),
             "is_real_office_render": render_record.get("is_real_office_render"),
+            "pdf_pages": render_record.get("pdf_pages"),
+            "slide_count": render_record.get("slide_count"),
+            "preview_count": len(render_record.get("previews") or []),
+            "helper_commands_count": len(render_record.get("helper_commands") or []),
+            "renderer_probe": render_record.get("renderer_probe"),
             "warnings": (render_record.get("warnings") or [])[:12],
             "limitations": (render_record.get("limitations") or [])[:12],
         },
-        "audit": {"status": audit.get("status"), "summary": audit.get("summary")},
+        "audit": {
+            "status": audit.get("status"), "summary": audit.get("summary"),
+            "failed_checks": [{"id": c.get("id"), "detail": clip_text(c.get("detail", ""), 240)} for c in (audit.get("checks") or []) if not c.get("passed") and c.get("severity") == "fail"],
+            "warnings": [{"id": c.get("id"), "detail": clip_text(c.get("detail", ""), 240)} for c in (audit.get("checks") or []) if not c.get("passed") and c.get("severity") == "warn"],
+        },
         "template": {
             "template_parts_preserved": template_record.get("template_parts_preserved"),
             "changed_protected_parts": template_record.get("changed_protected_parts"),
