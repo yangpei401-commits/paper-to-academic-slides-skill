@@ -337,7 +337,7 @@ def draft_plan(work_dir):
             return ""
         result_num = [q for q in result_q if q.get("has_number")] or [q for q in body_quotes if q.get("has_number")]
         plan["storyline"] = {
-            "problem": _story_pick(goal_q) or _story_pick(abstract_q[:1]),
+            "problem": _story_pick(intro_q[:3]) or _story_pick(goal_q) or _story_pick(abstract_q[:1]),
             "method": _story_pick(method_q) or _story_pick(abstract_q[1:2]),
             "main_result": _story_pick(result_num),
             "limitation": _story_pick(limit_q),
@@ -944,6 +944,36 @@ def main():
     # Also write a human summary.
     plan = read_json(plan_path, {}) or {}
     lines = [f"# Slide plan summary ({plan.get('case_id')})", f"- title: {plan.get('deck_title')}", f"- language: {plan.get('language')}", f"- slides: {len(plan.get('slides', []))}", ""]
+    target_lang = plan.get("language") or "en"
+    def _wrong_language(txt):
+        if not isinstance(txt, str) or len(txt.strip()) < 10:
+            return False
+        cjk = len(re.findall(r"[\u4e00-\u9fff]", txt))
+        latin = len(re.findall(r"[A-Za-z]", txt))
+        if target_lang == "zh":
+            return cjk == 0 and latin >= 12
+        if target_lang == "en":
+            return cjk >= 6 and cjk > latin
+        return False
+    translation_todo = []
+    for i, sl in enumerate(plan.get("slides", []), 1):
+        fields = []
+        if _wrong_language(sl.get("title", "")):
+            fields.append("title")
+        if _wrong_language(sl.get("claim", "")):
+            fields.append("claim")
+        if any(_wrong_language(b if isinstance(b, str) else b.get("text", "")) for b in (sl.get("bullets") or [])):
+            fields.append("bullets")
+        if _wrong_language(sl.get("notes", "")):
+            fields.append("notes")
+        if fields:
+            translation_todo.append((i, fields, clip_text(sl.get("title", ""), 60)))
+    if translation_todo:
+        lines.append(f"## Translation todo (target language: {target_lang})")
+        lines.append("The following slides still look like the source language. Rewrite title/claim/bullets/notes into the target language; keep evidence.quote in the original paper language so it remains verifiable.")
+        for i, fields, ttl in translation_todo:
+            lines.append(f"- slide {i}: translate {', '.join(fields)} — {ttl}")
+        lines.append("")
     for i, sl in enumerate(plan.get("slides", []), 1):
         lines.append(f"{i}. **{sl.get('title')}** [{sl.get('kind')}]")
         lines.append(f"   - claim: {sl.get('claim')}")
