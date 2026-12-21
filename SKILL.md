@@ -103,8 +103,9 @@ Read these files in this order (they are small):
 4. `$WORK/starting_deck.json` if it exists — the supplied draft's existing titles,
    bullets, layouts, and notes. Keep useful framing/notes where consistent with the
    paper; do not copy unverified claims.
-5. `$WORK/plan_summary.md` and `$WORK/plan_issues.json` after drafting — then open
-   `$WORK/plan.json`.
+5. `$WORK/plan_summary.md` and `$WORK/plan_issues.json` after drafting — check the
+   `Translation todo` section first if the task language differs from the paper; then
+   open `$WORK/plan.json`.
 
 If `paper_digest.md` shows `needs_ocr: true`, `text_chars` near zero, or very few
 quotes, stop and check whether OCR/another extractable document exists. Do not invent
@@ -307,4 +308,4 @@ manifest/change log, and mention it in `main_result`.
 - `README.md` — public-facing overview and quick run.
 - `SUBMISSION.md` — task/work/effect statement and verified local test summary.
 - `requirements.txt` — Python/system dependency declaration.
-- `CHANGELOG.md` — version history (current 1.2.1).
+- `CHANGELOG.md` — version history (current 1.2.2).
