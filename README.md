@@ -16,7 +16,7 @@ speaker notes, rendered previews, and a contract-complete `result.json`.
 - [`examples/`](examples/) — synthetic minimal case/task/plan examples (explicitly
   labeled; not hidden evaluation cases).
 - [`requirements.txt`](requirements.txt) — dependency and system-tool declaration.
-- [`CHANGELOG.md`](CHANGELOG.md) — version history (current `1.2.0`).
+- [`CHANGELOG.md`](CHANGELOG.md) — version history (current `1.2.1`).
 - [`scripts/`](scripts/) — deterministic pipeline:
   `inspect_case.py` → `extract_paper.py` → `plan_deck.py` → `build_deck.py` →
   `render_and_audit.py` → `finalize` (or `run_pipeline.py`), plus
